@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect a machine – Mesher Tob (Hermes client)</title>
+<style>
+  :root { color-scheme: light dark; --code: rgba(127,127,127,.12); --line: rgba(127,127,127,.28); }
+  body { font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 28px; margin-bottom: 4px; }
+  h2 { font-size: 21px; margin-top: 40px; padding-top: 12px; border-top: 1px solid var(--line); }
+  h3 { font-size: 17px; margin: 24px 0 6px; }
+  .muted { opacity: .65; font-size: 14px; }
+  nav a { margin-right: 14px; }
+  ul, ol { padding-left: 22px; }
+  code { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); padding: 1px 5px; border-radius: 5px; }
+  .block { position: relative; background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 12px 48px 12px 14px; margin: 8px 0;
+           font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .block.prompt { font-family: inherit; font-size: 15px; }
+  .block button { position: absolute; top: 8px; right: 8px; font: 12px inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line);
+                  background: transparent; color: inherit; cursor: pointer; }
+  .note { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; margin: 14px 0; }
+</style>
+</head>
+<body>
+<h1>Connect a Hermes machine</h1>
+<p class="muted">Mesher Tob, a client app for Hermes Agent (iOS and Android).</p>
+
+<p>The app talks to the Hermes web app on your own computer or server. Turn web access on there, get its address, then add it in the app under <strong>Settings → Add a machine</strong>.</p>
+
+<nav><a href="#desktop">Desktop app</a><a href="#terminal">Terminal (no screen)</a><a href="#chat">Ask Hermes</a><a href="#safety">Safety</a></nav>
+
+<h2 id="desktop">With Hermes Desktop</h2>
+<ol>
+  <li><strong>Turn on web access.</strong> In Hermes Desktop on that computer, go to <strong>Settings → Gateways → Web access → Start</strong>. Sign in to your Nous account under <strong>Providers</strong> first. The first start can take a few minutes.</li>
+  <li><strong>Pick how your phone reaches it.</strong>
+    <ul>
+      <li><strong>This network</strong>: Hermes shows an address like <code>http://192.168.1.20:9120</code>. Your phone must be on the same Wi-Fi, and it isn't encrypted.</li>
+      <li><strong>My own URL</strong>: an https address you run, such as Tailscale Serve or a tunnel, pointing at <code>http://127.0.0.1:9120</code>. Works anywhere and is encrypted.</li>
+    </ul>
+  </li>
+  <li><strong>Sign in from the app.</strong> Enter the address, tap <strong>Sign in</strong>, and use your Nous account: the one Hermes Desktop uses.</li>
+</ol>
+
+<h2 id="terminal">From a terminal (SSH, no screen)</h2>
+<h3>1. Set a sign-in password</h3>
+<p>Run this yourself. It asks for a username (default <code>admin</code>) and a hidden password; you'll type them on the phone.</p>
+<div class="block">hermes dashboard password</div>
+
+<h3>2a. Same Wi-Fi (quick, not encrypted)</h3>
+<p>Serve the web app on your network:</p>
+<div class="block">hermes webapp --host 0.0.0.0 --no-open</div>
+<p>Then find the machine's address. On Linux:</p>
+<div class="block">hostname -I</div>
+<p>On a Mac:</p>
+<div class="block">ipconfig getifaddr en0</div>
+<p>Your address is <code>http://&lt;that address&gt;:9120</code>.</p>
+
+<h3>2b. Or anywhere, encrypted (recommended)</h3>
+<p>Install <a href="https://tailscale.com/download">Tailscale</a> on the machine and on your phone, then run:</p>
+<div class="block">tailscale serve --bg 9120</div>
+<div class="block">tailscale serve status</div>
+<p>The second command shows your <code>https://….ts.net</code> address. Use it here and in the app:</p>
+<div class="block">hermes config set webapp.public_url https://NAME.TAILNET.ts.net</div>
+<div class="block">hermes webapp --no-open</div>
+
+<h3>3. Check it</h3>
+<div class="block">hermes webapp --status</div>
+<p>It should say <strong>Serving at …</strong>. If it doesn't after a settings change, restart the gateway:</p>
+<div class="block">hermes gateway restart</div>
+
+<h3>4. Sign in from the app</h3>
+<p>Enter the address, tap <strong>Sign in</strong>, and use the username and password from step 1.</p>
+
+<h2 id="chat">By asking Hermes</h2>
+<p>If you talk to Hermes over Telegram, Discord or similar, it can do the setup for you. First set the password yourself over SSH, never in chat:</p>
+<div class="block">hermes dashboard password</div>
+<h3>Same Wi-Fi</h3>
+<p>Send this to Hermes:</p>
+<div class="block prompt">Set up web access so I can use the Hermes mobile app. Run `hermes webapp --host 0.0.0.0 --no-open`, then `hermes webapp --status`, and tell me this machine's LAN address with port 9120. Don't set a password: I'll run `hermes dashboard password` myself.</div>
+<h3>Anywhere, with Tailscale</h3>
+<p>Or send this one:</p>
+<div class="block prompt">Set up web access for the Hermes mobile app over Tailscale. Run `tailscale serve --bg 9120` and `tailscale serve status`, set webapp.public_url to the https address it shows with `hermes config set`, then run `hermes webapp --no-open` and `hermes webapp --status`, and tell me the https address. Don't set a password: I'll do that myself.</div>
+<p class="note">Anything you type to Hermes goes through the AI model and stays in the chat. That's why the password step is yours.</p>
+
+<h2 id="safety">Safety</h2>
+<ul>
+  <li><strong>Whoever signs in can run commands on that machine.</strong> Only connect machines you own, and don't share your sign-in.</li>
+  <li><strong>Use an https address (Tailscale) for passwords and cards.</strong> Plain http isn't encrypted on the network.</li>
+</ul>
+
+<p class="muted">See also the <a href="./">privacy policy</a>.</p>
+
+<script>
+  document.querySelectorAll('.block').forEach(block => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Copy'
+    button.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(block.firstChild.textContent.trim()); button.textContent = 'Copied' }
+      catch { button.textContent = 'Select & copy' }
+      setTimeout(() => { button.textContent = 'Copy' }, 1500)
+    })
+    block.appendChild(button)
+  })
+</script>
+</body>
+</html>

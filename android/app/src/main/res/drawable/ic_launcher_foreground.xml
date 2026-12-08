@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Hermes mark: a winged H, white on black. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="24" android:translateY="24">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="5.1" android:strokeLineCap="round"
+            android:pathData="M20.4,13.2 L20.4,48 M39.6,13.2 L39.6,48 M20.4,30 L39.6,30" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+            android:pathData="M16.8,18 Q11.4,17.4 4.8,13.8 M43.2,18 Q48.6,17.4 55.2,13.8" />
+        <path android:strokeColor="#C7FFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+            android:pathData="M16.8,24 Q12.6,23.4 7.5,19.8 M43.2,24 Q47.4,23.4 52.5,19.8" />
+        <path android:strokeColor="#8FFFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+            android:pathData="M16.8,30 Q13.8,29.4 10.2,25.8 M43.2,30 Q46.2,29.4 49.8,25.8" />
+    </group>
+</vector>

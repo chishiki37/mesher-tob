@@ -1,0 +1,564 @@
+import Foundation
+import SwiftUI
+import Observation
+
+/// One bot's canonical "Bot Chat" (Bot Mode keeps exactly one per bot,
+/// titled "Bot Chat" and hidden from the ordinary session list).
+@MainActor
+@Observable
+final class BotChat: Identifiable {
+    static let canonicalTitle = "Bot Chat"
+
+    let bot: Bot
+    let isSideChat: Bool
+    let requestedSessionID: String?
+    nonisolated let id: String
+    @ObservationIgnored private(set) weak var machine: Machine?
+    var title: String
+
+    private(set) var runtimeID: String?
+    var storedID: String?
+    private var generation: Int?
+
+    var messages: [ChatMessage] = []
+    var isLoading = false
+    var isStreaming = false
+    var statusLine: String?
+    var bannerError: String?
+    var pendingApproval: PendingApproval?
+    var pendingClarify: PendingClarify?
+    var secureRequest: SecureRequest?
+    var modelLabel: String
+
+    var draft = ""
+    var attachments: [PendingAttachment] = []
+    var earlierCursor: String?
+    var loadingEarlier = false
+
+    // Stream de-duplication: the gateway re-sends frames on reconnect/resume (replay).
+    // A frame of a turn we already finished, or a chunk at an offset we already applied, is dropped.
+    @ObservationIgnored private var finishedTurns: Set<String> = []
+    @ObservationIgnored private var currentTurn: String?
+    @ObservationIgnored private var appliedOffsets: [String: Int] = [:]
+
+    init(machine: Machine, bot: Bot, sideSessionID: String? = nil, isSideChat: Bool = false) {
+        self.machine = machine
+        self.bot = bot
+        self.isSideChat = isSideChat
+        requestedSessionID = sideSessionID
+        id = bot.id + (sideSessionID ?? (isSideChat ? "#new" : ""))
+        storedID = sideSessionID
+        title = isSideChat ? "New chat" : bot.displayName
+        modelLabel = bot.model ?? "Default model"
+    }
+
+    private var gateway: GatewayClient? { machine?.gateway }
+    private var canonical: Bool { gateway?.canonical ?? false }
+
+    func owns(sessionID: String) -> Bool { sessionID == runtimeID || sessionID == storedID }
+
+    var canSend: Bool {
+        !isStreaming && !isLoading &&
+            (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
+    // MARK: Attach / create
+
+    /// The stored id whose transcript this chat shows (Bot Chat registry row, or the side chat).
+    private var transcriptID: String? {
+        if isSideChat { return storedID }
+        let target = machine?.bot(named: bot.name) ?? bot
+        return target.canonicalSessionID ?? target.canonicalResolvedID ?? storedID
+    }
+
+    /// Subscribe this socket to the chat (`session.resume`, so live events reach us and the
+    /// runtime id is known), then paint the full stored transcript the way the Webapp does.
+    /// Safe to call repeatedly: on open, on reconnect, after every turn.
+    func attach() async {
+        guard let gateway, gateway.state == .ready else { return }   // Machine.onConnected retries
+        let target = machine?.bot(named: bot.name) ?? bot
+        let resumeID: String
+        if isSideChat {
+            guard let s = storedID else { return }        // a new side chat starts on the first message
+            resumeID = s
+        } else {
+            guard let s = target.canonicalResolvedID ?? target.canonicalSessionID ?? storedID else { return }
+            resumeID = s
+        }
+        isLoading = messages.isEmpty
+        defer { isLoading = false }
+        var params: [String: Any] = ["session_id": resumeID, "profile": bot.name, "source": "gui", "omit_messages": true]
+        if !canonical { params["inline_images"] = false }
+        do {
+            let wasStreaming = isStreaming
+            let snap = try await gateway.request("session.resume", params)
+            adopt(snapshot: snap, keepMessages: true)
+            Log.chat("attach \(bot.name) resume=\(resumeID) runtime=\(runtimeID ?? "-") stored=\(storedID ?? "-") running=\(isStreaming)")
+            // Always paint the stored history, even when a turn is in flight (the in-flight
+            // turn isn't stored yet, so it's re-added below as a live placeholder).
+            if !wasStreaming { await reloadTranscript() }
+            if isStreaming, messages.last?.role != .assistant || messages.last?.isStreaming == false {
+                var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
+                messages.append(m)
+            }
+        } catch {
+            Log.chat("attach \(bot.name) FAILED: \(error.localizedDescription)")
+            bannerError = error.localizedDescription
+        }
+    }
+
+    /// Re-read the stored transcript (full trace, compacted history included).
+    func reloadTranscript() async {
+        guard let machine, let sid = transcriptID else { return }
+        do {
+            let page = try await machine.transcript(sessionID: sid, bot: bot)
+            let fresh = ChatMessage.fromTranscript(page.rows)
+            Log.chat("transcript \(sid): \(page.rows.count) rows -> \(fresh.count) messages")
+            // Never swap a visible conversation for an empty or shorter page mid-flight.
+            if !fresh.isEmpty, fresh.count >= messages.filter({ !$0.isStreaming }).count || !isStreaming {
+                let live = isStreaming ? messages.last.flatMap { $0.isStreaming ? $0 : nil } : nil
+                messages = fresh + (live.map { [$0] } ?? [])
+            }
+            earlierCursor = page.earlier
+        } catch {
+            Log.chat("transcript \(sid) FAILED: \(error.localizedDescription)")
+            // Older gateways without the REST transcript: fall back to the resume snapshot.
+            guard let gateway, let rid = runtimeID ?? storedID else { return }
+            var params: [String: Any] = ["session_id": rid, "profile": bot.name, "source": "gui"]
+            if !canonical { params["inline_images"] = false }
+            if let snap = try? await gateway.request("session.resume", params) {
+                adopt(snapshot: snap)
+            }
+        }
+    }
+
+    /// Older history above what's loaded ("Load earlier" at the top of the transcript).
+    func loadEarlier() async {
+        guard let machine, let sid = transcriptID, let cursor = earlierCursor, !loadingEarlier else { return }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        guard let page = try? await machine.transcript(sessionID: sid, bot: bot, before: cursor) else { return }
+        messages = ChatMessage.fromTranscript(page.rows) + messages
+        earlierCursor = page.earlier
+    }
+
+    private func ensureSession() async throws -> String {
+        if let runtimeID { return runtimeID }
+        guard let gateway else { throw GatewayClient.RPCError(code: -2, message: "Not connected") }
+
+        if isSideChat, storedID != nil {
+            // An existing chat: continue it, never start a new one.
+            await attach()
+            if let runtimeID { return runtimeID }
+            throw GatewayClient.RPCError(code: -1, message: "Couldn't reopen this chat. Pull down to retry.")
+        }
+
+        if !isSideChat {
+            // ADOPT BEFORE MINT (as the Webapp does): a Bot Chat may already exist even if this
+            // view opened before the roster loaded. Never create a second "Bot Chat".
+            await machine?.loadBots()
+            let target = machine?.bot(named: bot.name) ?? bot
+            if target.canonicalResolvedID ?? target.canonicalSessionID != nil {
+                await attach()
+                if let runtimeID { return runtimeID }
+                throw GatewayClient.RPCError(code: -1, message: "Couldn't open \(bot.displayName)'s Bot Chat. Pull to retry.")
+            }
+        }
+
+        var params: [String: Any] = [
+            "profile": bot.name,
+            "follow_profile_config": true,   // always run on the bot's current model/config
+        ]
+        if !isSideChat {
+            params["title"] = Self.canonicalTitle
+            params["hidden"] = true          // Bot Mode sessions live in the roster, not the session list
+        }
+        if canonical {
+            params["request_id"] = UUID().uuidString.lowercased()
+            params["source"] = "gui"
+        }
+        let snap = try await gateway.request("session.create", params)
+        adopt(snapshot: snap, keepMessages: true)
+        guard let rid = runtimeID else { throw GatewayClient.RPCError(code: -1, message: "Hermes didn't open a chat") }
+        if !canonical && !isSideChat {
+            // Materialise the row with its canonical title now (the legacy path
+            // otherwise persists it on the first prompt and the auto-titler can race it).
+            _ = try? await gateway.request("session.title",
+                                           ["session_id": rid, "title": Self.canonicalTitle, "profile": bot.name])
+        }
+        return rid
+    }
+
+    private func adopt(snapshot snap: JSONValue, keepMessages: Bool = false) {
+        runtimeID = snap["session_id"]?.string ?? runtimeID
+        storedID = snap["stored_session_id"]?.string ?? snap["info"]?["stored_session_id"]?.string ?? storedID
+        if let g = snap["execution_generation"]?.double { generation = Int(g) }
+        if let m = snap["info"]?["model"]?.string, !m.isEmpty { modelLabel = m }
+        if isSideChat, let t = snap["info"]?["title"]?.string ?? snap["title"]?.string, !t.isEmpty { title = t }
+        if !keepMessages, let raw = snap["messages"]?.array {
+            messages = ChatMessage.fromTranscript(raw)
+        }
+        let running = snap["running"]?.bool ?? (snap["status"]?.string == "running")
+        if running {
+            isStreaming = true
+            if messages.last?.role != .assistant || messages.last?.isStreaming == false {
+                var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
+                messages.append(m)
+            }
+        }
+        // Prompts still waiting from before we attached
+        for p in snap["prompts"]?.array ?? [] {
+            let pid = p["prompt_id"]?.string ?? UUID().uuidString
+            let gen = p["execution_generation"]?.double.map { Int($0) }
+            if p["kind"]?.string == "clarify" {
+                pendingClarify = PendingClarify(promptID: pid, params: p, rpcID: nil, generation: gen)
+            } else {
+                pendingApproval = PendingApproval(promptID: pid, params: p, rpcID: nil, generation: gen)
+            }
+        }
+    }
+
+    // MARK: Sending
+
+    func send(_ override: String? = nil) async {
+        let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isStreaming, !text.isEmpty || !attachments.isEmpty, let gateway else { return }
+        let files = attachments
+        draft = ""
+        attachments = []
+        bannerError = nil
+        Haptics.tap()
+
+        var userMsg = ChatMessage(role: .user, text: text)
+        userMsg.attachments = files.map(\.filename)
+        messages.append(userMsg)
+        var placeholder = ChatMessage(role: .assistant, text: "")
+        placeholder.isStreaming = true
+        messages.append(placeholder)
+        isStreaming = true
+
+        do {
+            let sid = try await ensureSession()
+
+            var attached: [[String: String]] = []
+            var fileRefs: [String] = []
+            for f in files {
+                statusLine = "Uploading \(f.filename)…"
+                if f.isImage {
+                    let res = try await gateway.request("image.attach_bytes", [
+                        "session_id": sid, "profile": bot.name,
+                        "content_base64": f.data.base64EncodedString(), "filename": f.filename,
+                    ], timeout: 180)
+                    if let path = res["path"]?.string { attached.append(["path": path, "mime": f.mime]) }
+                } else {
+                    let res = try await gateway.request("file.attach", [
+                        "session_id": sid, "profile": bot.name, "name": f.filename,
+                        "data_url": "data:\(f.mime);base64," + f.data.base64EncodedString(),
+                    ], timeout: 180)
+                    guard let ref = res["ref_text"]?.string, !ref.isEmpty else {
+                        throw GatewayClient.RPCError(code: -1, message: res["message"]?.string ?? "Couldn't attach \(f.filename)")
+                    }
+                    fileRefs.append(ref)
+                }
+            }
+            statusLine = nil
+
+            // Files ride in the prompt as `@file:` references, ahead of what you typed.
+            let body = [fileRefs.joined(separator: "\n"), text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let promptText = body.isEmpty ? "What do you see in this image?" : body
+            var params: [String: Any] = ["session_id": sid, "text": promptText,
+                                         "profile": bot.name]
+            if canonical {
+                params["submission_id"] = UUID().uuidString.lowercased()
+                if !attached.isEmpty { params["attachments"] = attached }
+            }
+            Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical)")
+            let res = try await gateway.request("prompt.submit", params)
+            if let g = res["execution_generation"]?.double { generation = Int(g) }
+            Log.chat("submit ok: \(Log.brief(res))")
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    func stop() async {
+        guard let sid = runtimeID, let gateway else { return }
+        Haptics.soft()
+        statusLine = "Stopping…"
+        var params: [String: Any] = ["session_id": sid, "profile": bot.name]
+        if canonical {
+            guard let g = generation else { statusLine = nil; return }
+            params["execution_generation"] = g
+            params["hold_queue"] = true
+        }
+        do { try await gateway.request("session.interrupt", params) }
+        catch { bannerError = error.localizedDescription; statusLine = nil }
+    }
+
+    func regenerateLast() async {
+        guard !isStreaming, let lastUser = messages.last(where: { $0.role == .user }) else { return }
+        await send(lastUser.text)
+    }
+
+    // MARK: Events
+
+    func handle(_ event: GatewayClient.Event) {
+        if let g = event.generation { generation = max(generation ?? g, g) }
+        if event.type != "message.delta" && event.type != "reasoning.delta" {
+            Log.chat("event \(event.type) sid=\(event.sessionID ?? "-") turn=\(event.payload["turn_id"]?.string ?? "-") msgs=\(messages.count)")
+        }
+        let p = event.payload
+        switch event.type {
+        case "message.start":
+            if let tid = p["turn_id"]?.string {
+                if finishedTurns.contains(tid) { return }      // replay of a finished turn
+                currentTurn = tid
+            }
+            isStreaming = true
+            if messages.last?.role != .assistant || messages.last?.isStreaming == false {
+                var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
+                messages.append(m)
+            }
+        case "message.delta":
+            if let tid = p["turn_id"]?.string, finishedTurns.contains(tid) { return }
+            guard var t = p["text"]?.string, !t.isEmpty else { return }
+            if let tid = p["turn_id"]?.string, let off = p["offset"]?.double {
+                let key = "\(tid)#\(Int(p["segment"]?.double ?? 0))"
+                let applied = appliedOffsets[key] ?? 0
+                let len = t.utf16.count
+                if Int(off) + len <= applied { return }                 // already have all of it
+                if Int(off) < applied {                                 // overlap: keep only the new tail
+                    let skip = applied - Int(off)
+                    t = String(decoding: Array(t.utf16).dropFirst(skip), as: UTF16.self)
+                }
+                appliedOffsets[key] = Int(off) + len
+            }
+            mutateLast { m in
+                if let s = m.thinkingStartedAt, m.thinkingDuration == nil { m.thinkingDuration = Date().timeIntervalSince(s) }
+                m.text += t
+            }
+            statusLine = nil
+        case "message.interim":
+            guard p["already_streamed"]?.bool != true, let t = p["text"]?.string, !t.isEmpty else { return }
+            mutateLast { m in m.text += (m.text.isEmpty ? "" : "\n\n") + t }
+        case "reasoning.delta", "thinking.delta", "reasoning.available":
+            let t = p["text"]?.string ?? ""
+            mutateLast { m in
+                if m.thinkingStartedAt == nil { m.thinkingStartedAt = Date() }
+                m.reasoning += t
+            }
+        case "tool.start":
+            let name = p["name"]?.string ?? "tool"
+            guard name != "clarify" else { return }
+            mutateLast { m in
+                if let s = m.thinkingStartedAt, m.thinkingDuration == nil { m.thinkingDuration = Date().timeIntervalSince(s) }
+                m.tools.append(ToolActivity(id: p["tool_id"]?.string ?? UUID().uuidString, name: name,
+                                            preview: p["preview"]?.string ?? p["context"]?.string ?? "", done: false))
+            }
+            statusLine = "Using \(Self.friendlyToolName(name))…"
+        case "tool.complete":
+            let tid = p["tool_id"]?.string
+            mutateLast { m in
+                if let i = m.tools.lastIndex(where: { $0.id == tid || (!$0.done && $0.name == p["name"]?.string) }) {
+                    m.tools[i].done = true
+                    if m.tools[i].preview.isEmpty, let s = p["summary"]?.string { m.tools[i].preview = s }
+                }
+            }
+            statusLine = nil
+        case "status.update":
+            let kind = p["kind"]?.string ?? ""
+            if ["status", "compacting", "lifecycle", "process"].contains(kind), let t = p["text"]?.string, !t.isEmpty {
+                statusLine = t
+            }
+        case "message.complete":
+            if let tid = currentTurn {
+                if finishedTurns.contains(tid) { return }
+                finishedTurns.insert(tid)
+                currentTurn = nil
+            } else if !isStreaming {
+                return                                           // stray replayed completion
+            }
+            let finalText: String = p["text"]?.string ?? (p["text"] ?? .null).messageText
+            mutateLast { m in
+                if m.text.isEmpty && !finalText.isEmpty && p["response_reused"]?.bool != true { m.text = finalText }
+                if m.reasoning.isEmpty, let r = p["reasoning"]?.string { m.reasoning = r }
+                if let err = p["error"]?.string, !err.isEmpty { m.errorText = err }
+                else if p["status"]?.string == "interrupted" && m.text.isEmpty && m.tools.isEmpty { m.errorText = "Stopped." }
+                m.tools = m.tools.map { var t = $0; t.done = true; return t }
+                m.isStreaming = false
+            }
+            finishTurn()
+            Haptics.success()
+            speakReplyIfNeeded()
+            // Repaint from the stored transcript: the authoritative trace, including turns and
+            // messages sent from the Webapp, Desktop or the CLI while this screen was open.
+            Task {
+                await reloadTranscript()
+                await machine?.loadBots()
+            }
+        case "session.title":
+            if isSideChat, let t = p["title"]?.string, !t.isEmpty { title = t }
+        case "error":
+            bannerError = p["message"]?.string ?? "Hermes hit an error."
+            if isStreaming { fail(bannerError ?? "") }
+        case "approval.request":
+            let pid = p["prompt_id"]?.string ?? p["request_id"]?.string ?? UUID().uuidString
+            pendingApproval = PendingApproval(promptID: pid, params: p, rpcID: nil,
+                                              generation: event.generation ?? generation)
+            Haptics.warning()
+        case "clarify.request":
+            let pid = p["prompt_id"]?.string ?? UUID().uuidString
+            pendingClarify = PendingClarify(promptID: pid, params: p, rpcID: nil,
+                                            generation: event.generation ?? generation)
+            Haptics.warning()
+        case "approval.cancelled":
+            pendingApproval = nil
+        case "request.cancel":
+            let rid = p["id"]?.string
+            if pendingApproval?.id == rid { pendingApproval = nil }
+            if pendingClarify?.id == rid { pendingClarify = nil }
+        default:
+            if event.type.hasSuffix(".settled"), let pid = p["prompt_id"]?.string {
+                if pendingApproval?.id == pid { pendingApproval = nil }
+                if pendingClarify?.id == pid { pendingClarify = nil }
+            }
+        }
+    }
+
+    /// Legacy wire: approval / clarify arrive as server→client requests.
+    func handle(_ req: GatewayClient.ServerRequest) {
+        if let secure = SecureRequest(method: req.method, params: req.params, rpcID: req.id) {
+            // A newer prompt replaces an older one; the older one gets an explicit "skipped".
+            if let old = secureRequest { gateway?.respond(to: old.rpcID, result: ["value": ""]) }
+            secureRequest = secure
+            Haptics.warning()
+            return
+        }
+        let rid = req.id.string ?? UUID().uuidString
+        if req.method == "approval" {
+            pendingApproval = PendingApproval(promptID: req.params["request_id"]?.string ?? rid,
+                                              params: req.params, rpcID: req.id, generation: nil)
+        } else {
+            pendingClarify = PendingClarify(promptID: rid, params: req.params, rpcID: req.id, generation: nil)
+        }
+        Haptics.warning()
+    }
+
+    /// Answers the open masked prompt. `nil` / empty means the user declined. The value goes out in the
+    /// JSON-RPC response only: it's never stored, logged or added to the transcript.
+    func answerSecure(_ value: String?) {
+        guard let req = secureRequest else { return }
+        secureRequest = nil
+        gateway?.respond(to: req.rpcID, result: ["value": value ?? ""])
+        Log.chat("answered a masked prompt (\(value?.isEmpty == false ? "sent" : "declined"))")
+    }
+
+    func answerApproval(_ choice: String) async {
+        guard let a = pendingApproval, let gateway, let sid = runtimeID else { return }
+        pendingApproval = nil
+        if let rpc = a.rpcID {
+            gateway.respond(to: rpc, result: ["choice": choice])
+            return
+        }
+        do {
+            try await gateway.request("approval.respond", [
+                "session_id": sid, "profile": bot.name, "prompt_id": a.id,
+                "execution_generation": a.generation ?? generation ?? 0, "choice": choice,
+            ])
+        } catch { bannerError = error.localizedDescription }
+    }
+
+    func answerClarify(_ answers: [String: String]) async {
+        guard let c = pendingClarify, let gateway, let sid = runtimeID else { return }
+        pendingClarify = nil
+        if let rpc = c.rpcID {
+            gateway.respond(to: rpc, result: ["answers": answers, "outcome": "submitted"])
+            return
+        }
+        do {
+            try await gateway.request("clarify.respond", [
+                "session_id": sid, "profile": bot.name, "prompt_id": c.id,
+                "execution_generation": c.generation ?? generation ?? 0,
+                "answer": answers.values.first ?? "",
+            ])
+        } catch { bannerError = error.localizedDescription }
+    }
+
+    // MARK: Voice
+
+    /// Dictate into the composer (tap mic again to stop).
+    func toggleDictation() async {
+        let v = Voice.shared
+        if v.isListening { v.stopListening(); return }
+        let base = draft.isEmpty ? "" : draft + " "
+        await v.startListening(autoStopAfterPause: false,
+                               partial: { [weak self] t in self?.draft = base + t },
+                               finished: { _ in })
+    }
+
+    /// Hands-free: listen, send after a pause, speak the reply, listen again.
+    func toggleConversation() async {
+        let v = Voice.shared
+        if v.conversationMode {
+            v.conversationMode = false
+            v.stopListening()
+            v.stopSpeaking()
+            return
+        }
+        v.conversationMode = true
+        await listenAndSend()
+    }
+
+    private func listenAndSend() async {
+        let v = Voice.shared
+        guard v.conversationMode, !isStreaming else { return }
+        await v.startListening(autoStopAfterPause: true,
+                               partial: { [weak self] t in self?.draft = t },
+                               finished: { [weak self] text in
+                                   guard let self else { return }
+                                   if text.isEmpty { v.conversationMode = false; return }
+                                   Task { await self.send(text) }
+                               })
+    }
+
+    private func speakReplyIfNeeded() {
+        let v = Voice.shared
+        guard v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
+        v.speak(reply) { [weak self] in
+            guard v.conversationMode else { return }
+            Task { await self?.listenAndSend() }
+        }
+    }
+
+    // MARK: Helpers
+
+    private func finishTurn() {
+        isStreaming = false
+        statusLine = nil
+        mutateLast { $0.isStreaming = false }
+    }
+
+    private func fail(_ message: String) {
+        mutateLast { m in
+            m.isStreaming = false
+            m.errorText = message
+        }
+        isStreaming = false
+        statusLine = nil
+        Haptics.warning()
+    }
+
+    private func mutateLast(_ f: (inout ChatMessage) -> Void) {
+        guard let i = messages.lastIndex(where: { $0.role == .assistant }) else { return }
+        f(&messages[i])
+    }
+
+    nonisolated static func friendlyToolName(_ raw: String) -> String {
+        let map = ["terminal": "terminal", "web_search": "web search", "web_extract": "web reader",
+                   "read_file": "file reader", "write_file": "file writer", "patch": "editor",
+                   "search_files": "file search", "browser_navigate": "browser", "memory": "memory",
+                   "skill_view": "skills", "delegate_task": "sub-agent", "execute_code": "code runner",
+                   "vision_analyze": "vision", "todo": "to-do list", "cronjob": "routines"]
+        return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ")
+    }
+}
