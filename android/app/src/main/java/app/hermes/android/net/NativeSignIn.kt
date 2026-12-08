@@ -97,6 +97,8 @@ object NativeSignIn {
                 .appendQueryParameter("state", state)
                 .build()
             val activity: Activity = AppContext.activity ?: throw Exception("Couldn't start sign-in: the app isn't in front.")
+            // Stay awake while the browser is in front, so the loopback socket can answer it.
+            SignInKeepAlive.start(activity)
             try {
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activity, authorize)
             } catch (_: Exception) {
@@ -110,6 +112,7 @@ object NativeSignIn {
             }
             return exchange(baseURL, "auth/native/token", mapOf("code" to code, "code_verifier" to verifier))
         } finally {
+            SignInKeepAlive.stop(AppContext.app)
             cancelJob?.cancel()
             if (pending === codeDeferred) pending = null
             withContext(Dispatchers.IO) { try { server.close() } catch (_: Exception) {} }
