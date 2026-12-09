@@ -1,5 +1,6 @@
 package app.hermes.android.ui
 
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.ui.graphics.Color
 import app.hermes.android.core.get
 import app.hermes.android.core.str
@@ -105,7 +106,13 @@ fun BotsHomeScreen() {
                         HomeAction("New group", Icons.Default.Groups, Modifier.weight(1f)) { Nav.push("new-group") { NewGroupScreen(null) } }
                     }
                 }
-                item { Spacer(Modifier.height(40.dp)) }
+                item { Spacer(Modifier.height(96.dp)) }
+            }
+            // Grok-style grid+ button: apps and skills for a bot.
+            if (AppStore.machines.any { it.isShownConnected }) {
+                CapabilitiesButton(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 6.dp)) {
+                    Nav.push("capabilities") { CapabilitiesScreen() }
+                }
             }
         }
     }

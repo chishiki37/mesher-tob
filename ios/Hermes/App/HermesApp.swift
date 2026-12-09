@@ -39,42 +39,77 @@ struct RootView: View {
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
     @State private var showSettings = false
+    @State private var showCapabilities = false
 
     var body: some View {
-        TabView(selection: $tab) {
-            NavigationStack(path: $botsPath) {
-                BotsHomeView(showSettings: $showSettings)
-                    .navigationDestination(for: ChatRoute.self, destination: destination)
+        tabs
+            .tint(Theme.textPrimary)
+            .toolbarBackground(Theme.background, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
+            .overlay(alignment: .bottomLeading) { capabilitiesButton }
+            .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
+            .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
+            .onAppear { if !store.anySignedIn { showSettings = true } }
+            .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
+            .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
+            .onChange(of: tab) { _, newTab in tabChanged(newTab) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await store.wakeAll() } }
             }
-            .environment(\.openChatRoute, { route in botsPath.append(route) })
-            .tabItem { Label("Bots", systemImage: "person.2.fill") }
-            .tag(Tab.bots)
+    }
 
-            NavigationStack(path: $chatsPath) {
-                ChatsView(showSettings: $showSettings)
-                    .navigationDestination(for: ChatRoute.self, destination: destination)
+    /// Grok-style grid+ button, floating level with the tab bar (left of the Bots / Chats pill) on the
+    /// Bots home screen only.
+    @ViewBuilder
+    private var capabilitiesButton: some View {
+        if tab == .bots, botsPath.isEmpty, store.machines.contains(where: \.isShownConnected) {
+            GeometryReader { g in
+                // The floating tab bar's centre sits about 51pt above the screen's bottom edge on
+                // Face ID iPhones; on Home-button phones it sits just above the bottom.
+                let bottomInset = g.safeAreaInsets.bottom
+                let centreFromBottom: CGFloat = bottomInset > 0 ? 51 : 32
+                CapabilitiesButton { showCapabilities = true }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 20)
+                    .padding(.bottom, centreFromBottom - 28)
+                    .ignoresSafeArea(edges: .bottom)
             }
-            .environment(\.openChatRoute, { route in chatsPath.append(route) })
-            .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right.fill") }
-            .tag(Tab.chats)
+            .ignoresSafeArea(.keyboard)
+            .transition(.opacity)
         }
-        .tint(Theme.textPrimary)
-        .toolbarBackground(Theme.background, for: .tabBar)
-        .toolbarBackground(.visible, for: .tabBar)
-        .sheet(isPresented: $showSettings) {
-            SettingsView().presentationBackground(Theme.background)
+    }
+
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            botsTab
+            chatsTab
         }
-        .onAppear { if !store.anySignedIn { showSettings = true } }
-        .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
-        .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
-        .onChange(of: tab) { _, newTab in
-            // Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
-            let top = (newTab == .bots ? botsPath : chatsPath).last
-            reopen(top)
+    }
+
+    private var botsTab: some View {
+        NavigationStack(path: $botsPath) {
+            BotsHomeView(showSettings: $showSettings)
+                .navigationDestination(for: ChatRoute.self, destination: destination)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await store.wakeAll() } }
+        .environment(\.openChatRoute, { route in botsPath.append(route) })
+        .tabItem { Label("Bots", systemImage: "person.2.fill") }
+        .tag(Tab.bots)
+    }
+
+    private var chatsTab: some View {
+        NavigationStack(path: $chatsPath) {
+            ChatsView(showSettings: $showSettings)
+                .navigationDestination(for: ChatRoute.self, destination: destination)
         }
+        .environment(\.openChatRoute, { route in chatsPath.append(route) })
+        .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right.fill") }
+        .tag(Tab.chats)
+    }
+
+    /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
+    private func tabChanged(_ newTab: Tab) {
+        let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
+        reopen(top)
     }
 
     @ViewBuilder
@@ -103,5 +138,24 @@ struct RootView: View {
         case .group(let mid, let rid, let name)?: store.openGroup(machineID: mid, roomID: rid, name: name)
         case nil: break
         }
+    }
+}
+
+/// Keeps an open sheet (Settings) in step with the appearance setting. A sheet that is already showing
+/// doesn't pick up a new color scheme from the window, so it's set on the sheet's own content.
+private struct LiveAppearance: ViewModifier {
+    @AppStorage("appearance") private var appearance: AppearanceMode = .dark
+
+    private var scheme: ColorScheme {
+        if let s = appearance.colorScheme { return s }
+        let system = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.traitCollection.userInterfaceStyle
+        return system == .light ? .light : .dark
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, scheme)
+            .preferredColorScheme(scheme)
+            .presentationBackground(Theme.background)
     }
 }

@@ -54,6 +54,9 @@ final class Machine: Identifiable {
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var avatarRequests: Set<String> = []
+    @ObservationIgnored private let fileCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>(); c.totalCostLimit = 60 * 1024 * 1024; return c
+    }()
     @ObservationIgnored private var reconnectDelay: Double = 2
 
     init(saved: SavedMachine) {
@@ -541,6 +544,29 @@ final class Machine: Identifiable {
 
     private func memoryPath(_ file: String, _ bot: Bot) -> String {
         (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/memories/" + file
+    }
+
+    /// A file on this machine, as Hermes Desktop reads one for a chat (`GET /api/fs/read-data-url`,
+    /// up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
+    func fileData(path: String, profile: String) async throws -> Data {
+        let key = "\(profile)|\(path)" as NSString
+        if let hit = fileCache.object(forKey: key) { return hit as Data }
+        var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-data-url"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "path", value: path), .init(name: "profile", value: profile)]
+        guard let u = comps.url else { throw GatewayClient.RPCError(code: -1, message: "Bad file path") }
+        let (body, code) = try await http(URLRequest(url: u))
+        guard (200..<300).contains(code) else {
+            if code == 404 { throw GatewayClient.RPCError(code: code, message: "The file isn't on the machine any more.") }
+            if code == 413 { throw GatewayClient.RPCError(code: code, message: "The file is too big to open on the phone.") }
+            throw httpError(body, code)
+        }
+        let j = (try? JSONDecoder().decode(JSONValue.self, from: body)) ?? .null
+        let dataURL = j["dataUrl"]?.string ?? String(data: body, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\"\n ")) ?? ""
+        guard let comma = dataURL.firstIndex(of: ","), let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else {
+            throw GatewayClient.RPCError(code: -1, message: "The machine sent an unreadable file.")
+        }
+        fileCache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
     }
 
     func http(_ request: URLRequest) async throws -> (Data, Int) {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The default screen: Bot Mode's roster across every connected machine.
 /// Each machine is a section (like the Webapp's gateway-grouped Agents sidebar),

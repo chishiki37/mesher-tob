@@ -34,6 +34,8 @@
 		2187D2D675C38BF397E22FAC /* ProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F98959519CC6180F1042BD /* ProvidersView.swift */; };
 		078613F3EF2E102559F79392 /* Vault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83315D20F88359935EA2FD8C /* Vault.swift */; };
 		F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B365742615E6D440CA922861 /* SecureEntry.swift */; };
+		F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 359E663F02E8181547E80F02 /* CapabilitiesView.swift */; };
+		9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C62D4A2EDECE6053F258BA /* MediaViews.swift */; };
 		76E14821A82EE65B7514333F /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B14708DBC5C8843E270AF02 /* VaultView.swift */; };
 /* End PBXBuildFile section */
 
@@ -67,6 +69,8 @@
 		81F98959519CC6180F1042BD /* ProvidersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProvidersView.swift; sourceTree = "<group>"; };
 		83315D20F88359935EA2FD8C /* Vault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault.swift; sourceTree = "<group>"; };
 		B365742615E6D440CA922861 /* SecureEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureEntry.swift; sourceTree = "<group>"; };
+		359E663F02E8181547E80F02 /* CapabilitiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapabilitiesView.swift; sourceTree = "<group>"; };
+		36C62D4A2EDECE6053F258BA /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
 		7B14708DBC5C8843E270AF02 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -153,6 +157,8 @@
 				C413438DA5FC6656C7199888 /* ChatsView.swift */,
 				7B14708DBC5C8843E270AF02 /* VaultView.swift */,
 				B365742615E6D440CA922861 /* SecureEntry.swift */,
+				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
+				36C62D4A2EDECE6053F258BA /* MediaViews.swift */,
 				81F98959519CC6180F1042BD /* ProvidersView.swift */,
 			);
 			path = Views;
@@ -274,6 +280,8 @@
 				537E48139219A98255DAFA62 /* ChatsView.swift in Sources */,
 				76E14821A82EE65B7514333F /* VaultView.swift in Sources */,
 				F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */,
+				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,
+				9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */,
 				078613F3EF2E102559F79392 /* Vault.swift in Sources */,
 				2187D2D675C38BF397E22FAC /* ProvidersView.swift in Sources */,
 				796BA38377C7802D2A49C82A /* Providers.swift in Sources */,
@@ -289,7 +297,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -353,7 +361,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;

@@ -1,5 +1,7 @@
 package app.hermes.android.ui
 
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -243,13 +245,16 @@ private fun MessageList(chat: BotChat) {
     // Follow the stream while you're at the bottom; jump to new messages.
     LaunchedEffect(chat.messages.lastOrNull()?.id) { if (total > 0) state.animateScrollToItem(total) }
     LaunchedEffect(Unit) {
-        snapshotFlow { chat.messages.lastOrNull()?.text?.length ?: 0 }.collect {
+        // Anything that makes the last reply taller: text, thinking, tool steps.
+        snapshotFlow { chat.messages.lastOrNull()?.let { "${it.text.length}|${it.reasoning.length}|${it.tools.size}|${it.isStreaming}" } }.collect {
             val info = state.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             if (lastVisible >= info.totalItemsCount - 2 && info.totalItemsCount > 0) state.scrollToItem(info.totalItemsCount - 1, Int.MAX_VALUE / 2)
         }
     }
 
+    val media = remember(chat) { chat.machine?.let { MediaSource(it, chat.bot.name) } }
+    CompositionLocalProvider(LocalMediaSource provides media) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -267,5 +272,6 @@ private fun MessageList(chat: BotChat) {
             }
             item(key = "bottom") { Spacer(Modifier.height(8.dp)) }
         }
+    }
     }
 }

@@ -102,7 +102,10 @@ private struct AssistantBlock: View {
                 ToolTimeline(tools: message.tools)
             }
             if !message.text.isEmpty {
-                MarkdownText(text: message.text)
+                // While streaming, paths may be half-typed: files appear once the reply is complete.
+                let media = message.isStreaming ? (text: message.text, paths: []) : MediaRefs.extract(message.text)
+                if !media.text.isEmpty { MarkdownText(text: media.text) }
+                MessageMedia(paths: media.paths)
             } else if message.isStreaming && message.reasoning.isEmpty && message.tools.isEmpty {
                 TypingIndicator()
             }

@@ -146,7 +146,12 @@ private fun AssistantBlock(message: ChatMessage, isLast: Boolean, onRegenerate: 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (message.reasoning.isNotEmpty()) ThinkingDisclosure(message)
         if (message.tools.isNotEmpty()) ToolTimeline(message.tools)
-        if (message.text.isNotEmpty()) MarkdownText(message.text)
+        if (message.text.isNotEmpty()) {
+            // While streaming, paths may be half-typed: files appear once the reply is complete.
+            val (shown, paths) = if (message.isStreaming) message.text to emptyList() else MediaRefs.extract(message.text)
+            if (shown.isNotEmpty()) MarkdownText(shown)
+            MessageMedia(paths)
+        }
         else if (message.isStreaming && message.reasoning.isEmpty() && message.tools.isEmpty()) TypingIndicator()
         message.errorText?.let { err ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.danger.copy(alpha = 0.08f)).padding(12.dp),

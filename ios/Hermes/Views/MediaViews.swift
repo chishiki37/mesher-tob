@@ -1,0 +1,209 @@
+import SwiftUI
+import UIKit
+
+// Files the agent points at in a reply: images inline, other files as a card that opens a preview.
+// Telegram gets these because the gateway uploads `MEDIA:` files there; Hermes Desktop renders the
+// same paths by reading them from the machine (`GET /api/fs/read-data-url`). This does what Desktop does.
+
+enum MediaRefs {
+    static let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp"]
+    static let fileExts: Set<String> = imageExts.union([
+        "pdf", "csv", "tsv", "txt", "md", "json", "html", "xlsx", "xls", "docx", "doc", "pptx", "ppt",
+        "key", "pages", "numbers", "zip", "mp3", "m4a", "wav", "ogg", "mp4", "mov", "webm", "svg",
+    ])
+
+    /// `MEDIA:` tags hidden from the text, and every absolute file path the reply mentions
+    /// (tags, markdown links and images, or bare paths), in order, without duplicates.
+    static func extract(_ text: String) -> (text: String, paths: [String]) {
+        var paths: [String] = []
+        func add(_ raw: String) {
+            var p = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t`\"'<>"))
+            while let last = p.last, ".,;:!?)]}*_".contains(last) { p.removeLast() }
+            if p.hasPrefix("file://") { p = String(p.dropFirst(7)).removingPercentEncoding ?? p }
+            guard p.hasPrefix("/") || p.hasPrefix("~/"), fileExts.contains(ext(p)), !paths.contains(p) else { return }
+            paths.append(p)
+        }
+        var shown = text
+        // MEDIA:<path> directives are instructions, not prose: hide them, keep the file.
+        let media = /(?m)[`"']?MEDIA:\s*([^\s`"']+)[`"']?/
+        for m in text.matches(of: media) { add(String(m.1)) }
+        shown = shown.replacing(media, with: "")
+        // Markdown links and images to local files.
+        for m in text.matches(of: /\]\((file:\/\/[^)\s]+|~?\/[^)\s]+)\)/) { add(String(m.1)) }
+        // Bare paths in prose ("File: /home/me/.hermes/cache/chart.png").
+        for m in text.matches(of: /(?:^|[\s(`"'])((?:~|\/)[^\s`"'()<>]*\/[^\s`"'()<>]+\.[A-Za-z0-9]{1,5})/) { add(String(m.1)) }
+        return (shown.trimmingCharacters(in: .whitespacesAndNewlines), paths)
+    }
+
+    static func ext(_ path: String) -> String { (path as NSString).pathExtension.lowercased() }
+    static func isImage(_ path: String) -> Bool { imageExts.contains(ext(path)) }
+    static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+}
+
+/// Reads files from the machine a chat belongs to. Set on the message list by the chat screen.
+struct MediaSource {
+    let machine: Machine
+    let profile: String
+
+    func data(_ path: String) async throws -> Data { try await machine.fileData(path: path, profile: profile) }
+}
+
+private struct MediaSourceKey: EnvironmentKey { static let defaultValue: MediaSource? = nil }
+extension EnvironmentValues {
+    var mediaSource: MediaSource? {
+        get { self[MediaSourceKey.self] }
+        set { self[MediaSourceKey.self] = newValue }
+    }
+}
+
+/// The files a reply mentions, under its text.
+struct MessageMedia: View {
+    let paths: [String]
+    @Environment(\.mediaSource) private var source
+
+    var body: some View {
+        if let source, !paths.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(paths, id: \.self) { p in
+                    if MediaRefs.isImage(p) { InlineImage(path: p, source: source) }
+                    else { FileCard(path: p, source: source) }
+                }
+            }
+        }
+    }
+}
+
+private struct InlineImage: View {
+    let path: String
+    let source: MediaSource
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var showFull = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Button { showFull = true } label: {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Image \(MediaRefs.name(path))")
+                .fullScreenCover(isPresented: $showFull) { ImageViewer(image: image, name: MediaRefs.name(path)) }
+            } else if failed {
+                FileCard(path: path, source: source)
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface)
+                    .frame(height: 180)
+                    .overlay(ProgressView().tint(Theme.textSecondary))
+            }
+        }
+        .task(id: path) {
+            guard image == nil else { return }
+            if let d = try? await source.data(path), let img = UIImage(data: d) { image = img } else { failed = true }
+        }
+    }
+}
+
+private struct FileCard: View {
+    let path: String
+    let source: MediaSource
+    @State private var busy = false
+    @State private var error: String?
+    @State private var previewURL: URL?
+
+    var body: some View {
+        Button { Task { await open() } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(MediaRefs.name(path)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    Text(error ?? "On the machine · tap to open").font(.caption)
+                        .foregroundStyle(error == nil ? Theme.textTertiary : Theme.danger).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                if busy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.textSecondary) }
+            }
+            .padding(12)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .sheet(item: $previewURL) { url in ShareSheet(items: [url]) }
+    }
+
+    private var icon: String {
+        switch MediaRefs.ext(path) {
+        case "pdf": return "doc.richtext"
+        case "csv", "tsv", "xlsx", "xls", "numbers": return "tablecells"
+        case "pptx", "ppt", "key": return "rectangle.on.rectangle"
+        case "mp3", "m4a", "wav", "ogg": return "waveform"
+        case "mp4", "mov", "webm": return "film"
+        case "zip": return "doc.zipper"
+        default: return "doc"
+        }
+    }
+
+    private func open() async {
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let data = try await source.data(path)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-files", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(MediaRefs.name(path))
+            try data.write(to: url, options: .atomic)
+            previewURL = url
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
+
+/// The system share sheet: Quick Look preview, Save to Files, AirDrop, other apps.
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+private struct ImageViewer: View {
+    let image: UIImage
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var share = false
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(width: geo.size.width * scale, height: geo.size.height * scale)
+                }
+                .gesture(MagnifyGesture().onChanged { scale = max(1, min(5, $0.magnification)) })
+                .onTapGesture(count: 2) { withAnimation(.snappy) { scale = scale > 1 ? 1 : 2.5 } }
+            }
+            .background(Color.black)
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { share = true } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel("Share")
+                }
+            }
+            .sheet(isPresented: $share) { ShareSheet(items: [image]) }
+        }
+        .preferredColorScheme(.dark)
+    }
+}

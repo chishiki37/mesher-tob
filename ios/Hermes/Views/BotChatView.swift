@@ -267,11 +267,19 @@ private struct BotEmptyState: View {
 private struct MessageList: View {
     let chat: BotChat
     @State private var pinnedToBottom = true
+    @State private var followTask: Task<Void, Never>?
+
+    private var followSignature: String {
+        guard let m = chat.messages.last else { return "" }
+        return "\(m.id)|\(m.text.count)|\(m.reasoning.count)|\(m.tools.count)|\(m.tools.filter(\.done).count)|\(m.isStreaming)"
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                // A plain VStack, not a LazyVStack: lazily estimated row heights keep correcting
+                // themselves while a reply streams, which made the bottom-pinned view jump up and down.
+                VStack(alignment: .leading, spacing: 26) {
                     if chat.earlierCursor != nil {
                         Button { Task { await chat.loadEarlier() } } label: {
                             HStack(spacing: 6) {
@@ -300,16 +308,31 @@ private struct MessageList: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
-            .onScrollGeometryChangeCompat { atBottom in pinnedToBottom = atBottom }
-            .onChange(of: chat.messages.last?.text) { _, _ in
-                if pinnedToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onScrollGeometryChangeCompat { pinned in pinnedToBottom = pinned }
+            // Anything that makes the last reply taller: text, tool steps, thinking, the typing dots.
+            .onChange(of: followSignature) { _, _ in
+                guard pinnedToBottom else { return }
+                followTask?.cancel()
+                // Coalesce bursts of stream updates into one jump per frame, without animation.
+                followTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
             .onChange(of: chat.messages.last?.id) { _, _ in
+                pinnedToBottom = true
                 withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .refreshable { await chat.attach() }
+            .environment(\.mediaSource, chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name) })
         }
     }
+}
+
+struct ScrollSpot: Equatable {
+    var offset: CGFloat
+    var atBottom: Bool
 }
 
 extension View {
@@ -318,10 +341,14 @@ extension View {
     @ViewBuilder
     func onScrollGeometryChangeCompat(_ action: @escaping (Bool) -> Void) -> some View {
         if #available(iOS 18.0, *) {
-            self.onScrollGeometryChange(for: Bool.self) { geo in
-                geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 80
-            } action: { _, atBottom in
-                action(atBottom)
+            // Follow the stream while near the bottom. Stop only when the user scrolls UP: content
+            // growing under a pinned view (a new tool step) must not count as leaving the bottom.
+            self.onScrollGeometryChange(for: ScrollSpot.self) { geo in
+                ScrollSpot(offset: geo.contentOffset.y,
+                           atBottom: geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 80)
+            } action: { old, new in
+                if new.atBottom { action(true) }
+                else if new.offset < old.offset - 4 { action(false) }
             }
         } else {
             self

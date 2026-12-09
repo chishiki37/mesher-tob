@@ -521,6 +521,35 @@ class Machine(saved: SavedMachine) {
     private fun memoryPath(file: String, bot: Bot) = (bot.path.ifEmpty { "~/.hermes" }) + "/memories/" + file
 
     /** Sends a REST request with this machine's bearer token. Returns (body, status). */
+    private val fileCache = object : android.util.LruCache<String, ByteArray>(40 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
+
+    /**
+     * A file on this machine, as Hermes Desktop reads one for a chat (`GET /api/fs/read-data-url`,
+     * up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
+     */
+    suspend fun fileData(path: String, profile: String): ByteArray {
+        val key = "$profile|$path"
+        fileCache.get(key)?.let { return it }
+        val u = "${url.trimEnd('/')}/api/fs/read-data-url".toHttpUrl().newBuilder()
+            .addQueryParameter("path", path).addQueryParameter("profile", profile).build()
+        val (body, code) = http(Request.Builder().url(u))
+        if (code !in 200..299) {
+            throw RpcError(code, when (code) {
+                404 -> "The file isn't on the machine any more."
+                413 -> "The file is too big to open on the phone."
+                else -> parseJson(body)?.get("detail").str ?: "Hermes returned $code"
+            })
+        }
+        val dataUrl = parseJson(body)?.get("dataUrl").str ?: body.trim().trim('"')
+        val comma = dataUrl.indexOf(',')
+        val bytes = try { if (comma < 0) null else Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT) } catch (_: Exception) { null }
+            ?: throw RpcError(-1, "The machine sent an unreadable file.")
+        fileCache.put(key, bytes)
+        return bytes
+    }
+
     suspend fun http(builder: Request.Builder): Pair<String, Int> = withContext(Dispatchers.IO) {
         tokens?.accessToken?.let { builder.header("Authorization", "Bearer $it") }
         Http.client.newCall(builder.build()).execute().use { r -> (r.body?.string() ?: "") to r.code }

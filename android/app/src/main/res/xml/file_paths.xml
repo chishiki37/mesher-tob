@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Files opened from chat replies, copied here before handing them to another app. -->
+    <cache-path name="hermes_files" path="hermes-files/" />
+</paths>
