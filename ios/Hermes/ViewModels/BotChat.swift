@@ -31,6 +31,8 @@ final class BotChat: Identifiable {
     var modelLabel: String
 
     var draft = ""
+    /// Bumped on every send, so a dictation result that arrives late can't refill the box.
+    @ObservationIgnored private var dictationToken = 0
     var attachments: [PendingAttachment] = []
     var earlierCursor: String?
     var loadingEarlier = false
@@ -225,6 +227,16 @@ final class BotChat: Identifiable {
         guard !isStreaming, !text.isEmpty || !attachments.isEmpty, let gateway else { return }
         let files = attachments
         draft = ""
+        dictationToken += 1
+        if Voice.shared.isListening && !Voice.shared.conversationMode { Voice.shared.stopListening() }
+        // The keyboard can write its pending autocorrection back into the field just after
+        // it's cleared, bringing the sent text back. Clear it again once that has happened.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self else { return }
+            let left = self.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !left.isEmpty, text.hasSuffix(left) || left == text { self.draft = "" }
+        }
         attachments = []
         bannerError = nil
         Haptics.tap()
@@ -491,8 +503,12 @@ final class BotChat: Identifiable {
         let v = Voice.shared
         if v.isListening { v.stopListening(); return }
         let base = draft.isEmpty ? "" : draft + " "
+        let token = dictationToken
         await v.startListening(autoStopAfterPause: false,
-                               partial: { [weak self] t in self?.draft = base + t },
+                               partial: { [weak self] t in
+                                   guard let self, self.dictationToken == token else { return }
+                                   self.draft = base + t
+                               },
                                finished: { _ in })
     }
 
@@ -512,8 +528,12 @@ final class BotChat: Identifiable {
     private func listenAndSend() async {
         let v = Voice.shared
         guard v.conversationMode, !isStreaming else { return }
+        let token = dictationToken
         await v.startListening(autoStopAfterPause: true,
-                               partial: { [weak self] t in self?.draft = t },
+                               partial: { [weak self] t in
+                                   guard let self, self.dictationToken == token else { return }
+                                   self.draft = t
+                               },
                                finished: { [weak self] text in
                                    guard let self else { return }
                                    if text.isEmpty { v.conversationMode = false; return }

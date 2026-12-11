@@ -16,7 +16,23 @@ struct Composer: View {
 
     private var draftEmpty: Bool { chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.attachments.isEmpty }
 
+    /// Teammates this bot can message (`message_agent` is only offered in a bot's main chat).
+    private var teammates: [MentionCandidate] {
+        guard !chat.isSideChat, let m = chat.machine else { return [] }
+        return m.bots.filter { $0.name != chat.bot.name }.map {
+            // Hermes names the machine's default bot "hermes" when it messages it.
+            MentionCandidate(handle: $0.isDefault ? "hermes" : $0.name, title: $0.displayName, bot: $0)
+        }
+    }
+
     var body: some View {
+        VStack(spacing: 8) {
+            MentionSuggestionList(draft: $chat.draft, candidates: teammates)
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !chat.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -191,5 +207,79 @@ private struct AttachmentChip: View {
         .foregroundStyle(Theme.textSecondary)
         .padding(6)
         .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+
+// MARK: - @mentions
+
+struct MentionCandidate: Identifiable {
+    var id: String { handle }
+    let handle: String
+    let title: String
+    let bot: Bot?
+}
+
+/// Suggestions shown while the last word being typed starts with "@"; tapping one fills in its handle.
+struct MentionSuggestionList: View {
+    @Binding var draft: String
+    let candidates: [MentionCandidate]
+
+    private var query: String? {
+        guard let last = draft.split(separator: " ", omittingEmptySubsequences: false).last,
+              last.hasPrefix("@"), !last.contains("\n") else { return nil }
+        return String(last.dropFirst()).lowercased()
+    }
+
+    private var shown: [MentionCandidate] {
+        guard let q = query, !candidates.isEmpty else { return [] }
+        let out = candidates.filter { c in
+            let t = c.title.lowercased()
+            return q.isEmpty || c.handle.lowercased().hasPrefix(q) || t.hasPrefix(q) || t.contains(" " + q)
+        }
+        // Already typed exactly: nothing left to suggest.
+        if out.count == 1, out[0].handle.lowercased() == q { return [] }
+        return out
+    }
+
+    var body: some View {
+        let list = shown
+        Group {
+            if !list.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(list) { c in
+                        Button { pick(c) } label: {
+                            HStack(spacing: 10) {
+                                if let b = c.bot { BotAvatar(bot: b, size: 28) }
+                                else {
+                                    Image(systemName: "person.3.fill").font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .frame(width: 28, height: 28).background(Theme.surfaceRaised, in: Circle())
+                                }
+                                Text(c.title).foregroundStyle(Theme.textPrimary)
+                                Text("@" + c.handle).font(.caption).foregroundStyle(Theme.textTertiary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: list.map(\.id))
+    }
+
+    private func pick(_ c: MentionCandidate) {
+        var words = draft.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        if !words.isEmpty { words.removeLast() }
+        words.append("@" + c.handle)
+        draft = words.joined(separator: " ") + " "
+        Haptics.tap()
     }
 }

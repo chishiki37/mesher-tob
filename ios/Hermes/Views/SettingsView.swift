@@ -6,7 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
     @State private var voice = Voice.shared
-    @AppStorage("appearance") private var appearance: AppearanceMode = .dark
+    @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
         NavigationStack {

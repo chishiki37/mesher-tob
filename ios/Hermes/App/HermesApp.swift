@@ -13,7 +13,7 @@ struct HermesApp: App {
     }
 
     @State private var store = AppStore()
-    @AppStorage("appearance") private var appearance: AppearanceMode = .dark
+    @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some Scene {
         WindowGroup {
@@ -144,7 +144,7 @@ struct RootView: View {
 /// Keeps an open sheet (Settings) in step with the appearance setting. A sheet that is already showing
 /// doesn't pick up a new color scheme from the window, so it's set on the sheet's own content.
 private struct LiveAppearance: ViewModifier {
-    @AppStorage("appearance") private var appearance: AppearanceMode = .dark
+    @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     private var scheme: ColorScheme {
         if let s = appearance.colorScheme { return s }

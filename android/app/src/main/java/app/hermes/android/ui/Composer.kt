@@ -45,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +60,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,7 +129,22 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
     }
 
     val draftEmpty = chat.draft.isBlank() && chat.attachments.isEmpty()
+    // The text field keeps its own cursor; a picked @mention moves it to the end.
+    var field by remember { mutableStateOf(TextFieldValue(chat.draft)) }
+    LaunchedEffect(chat.draft) {
+        if (field.text != chat.draft) field = TextFieldValue(chat.draft, TextRange(chat.draft.length))
+    }
+    // Teammates this bot can message (`message_agent` is only offered in a bot's main chat).
+    val teammates = if (chat.isSideChat) emptyList() else chat.machine?.bots.orEmpty().filter { it.name != chat.bot.name }.map {
+        // Hermes names the machine's default bot "hermes" when it messages it.
+        MentionCandidate(if (it.isDefault) "hermes" else it.name, it.displayName, it)
+    }
 
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    MentionSuggestionList(chat.draft, teammates) { text ->
+        chat.draft = text
+        field = TextFieldValue(text, TextRange(text.length))
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Theme.surface)
         .border(1.dp, Theme.stroke, RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         error?.let { Text(it, color = Theme.danger, fontSize = 12.sp, modifier = Modifier.clickable { error = null }) }
@@ -139,7 +157,7 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             if (chat.draft.isEmpty()) Text("Message ${chat.bot.displayName}", color = Theme.textTertiary, fontSize = 16.sp)
             BasicTextField(
-                value = chat.draft, onValueChange = { chat.draft = it },
+                value = field, onValueChange = { field = it; chat.draft = it.text },
                 textStyle = TextStyle(color = Theme.textPrimary, fontSize = 16.sp),
                 cursorBrush = SolidColor(Theme.textPrimary), maxLines = 8,
                 modifier = Modifier.fillMaxWidth(),
@@ -188,6 +206,7 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             }
         }
     }
+    }
 }
 
 @Composable
@@ -219,5 +238,41 @@ private fun AttachmentChip(a: PendingAttachment, onRemove: () -> Unit) {
             }
         }
         Icon(Icons.Default.Close, "Remove ${a.filename}", tint = Theme.textSecondary, modifier = Modifier.size(16.dp).clickable(onClick = onRemove))
+    }
+}
+
+
+// @mentions
+
+data class MentionCandidate(val handle: String, val title: String, val bot: app.hermes.android.model.Bot?)
+
+/** Suggestions shown while the last word being typed starts with "@"; [onPick] gets the new draft. */
+@Composable
+fun MentionSuggestionList(draft: String, candidates: List<MentionCandidate>, onPick: (String) -> Unit) {
+    if (candidates.isEmpty()) return
+    val last = draft.split(' ').last()
+    if (!last.startsWith("@") || '\n' in last) return
+    val q = last.drop(1).lowercase()
+    val shown = candidates.filter { c ->
+        val t = c.title.lowercase()
+        q.isEmpty() || c.handle.lowercase().startsWith(q) || t.startsWith(q) || t.contains(" $q")
+    }
+    // Already typed exactly: nothing left to suggest.
+    if (shown.isEmpty() || (shown.size == 1 && shown[0].handle.lowercase() == q)) return
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface)
+        .border(1.dp, Theme.stroke, RoundedCornerShape(18.dp)).padding(vertical = 4.dp)) {
+        for (c in shown) {
+            Row(Modifier.fillMaxWidth().clickable {
+                val text = (draft.split(' ').dropLast(1) + "@${c.handle}").joinToString(" ") + " "
+                app.hermes.android.core.Haptics.tap()
+                onPick(text)
+            }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                c.bot?.let { BotAvatar(it, 28.dp) }
+                Spacer(Modifier.width(10.dp))
+                Text(c.title, color = Theme.textPrimary)
+                Spacer(Modifier.width(6.dp))
+                Text("@${c.handle}", color = Theme.textTertiary, fontSize = 12.sp)
+            }
+        }
     }
 }
