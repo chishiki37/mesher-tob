@@ -316,6 +316,11 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     /** "Send now": interrupt the current reply; the queued messages go out as soon as it stops. */
     suspend fun sendQueuedNow() {
         if (queuedMessages.isEmpty()) return
+        if (gateway?.state != GatewayClient.State.Ready) {
+            // Nothing can go out offline: say so instead of a button that silently does nothing.
+            bannerError = "Not connected. Your queued messages will send when ${machine?.label ?: "Hermes"} is back."
+            return
+        }
         if (isStreaming) stop() else drainQueueIfIdle()
     }
 
@@ -323,7 +328,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         queuedMessages = queuedMessages.filter { it.id != id }
     }
 
-    /** Sends the oldest queued message once nothing is streaming. The next one waits for that reply. */
     /** True while a queued message is being submitted (claimed by drainQueueIfIdle). */
     private var queueSubmitting = false
     /** The queued message currently being submitted, so a failed submit can put it back. */
@@ -331,6 +335,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     /** Whether that queued message's optimistic user + reply bubbles are in `messages`. */
     private var queuedBubblesAdded = false
 
+    /** Sends the oldest queued message once nothing is streaming. The next one waits for that reply. */
     private fun drainQueueIfIdle() {
         // isLoading is only set while the first attach paints an empty chat; don't wait for it.
         if (isStreaming || queueSubmitting || queuedMessages.isEmpty()) return

@@ -215,7 +215,6 @@ final class BotChat: Identifiable {
             isStreaming = running
         }
         if isStreaming {
-            isStreaming = true
             if messages.last?.role != .assistant || messages.last?.isStreaming == false {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
                 messages.append(m)
@@ -352,6 +351,11 @@ final class BotChat: Identifiable {
     /// "Send now": interrupt the current reply; the queued messages go out as soon as it stops.
     func sendQueuedNow() async {
         guard !queuedMessages.isEmpty else { return }
+        guard gateway?.state == .ready else {
+            // Nothing can go out offline: say so instead of a button that silently does nothing.
+            bannerError = "Not connected. Your queued messages will send when \(machine?.label ?? "Hermes") is back."
+            return
+        }
         if isStreaming { await stop() } else { drainQueueIfIdle() }
     }
 
