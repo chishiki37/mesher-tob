@@ -532,7 +532,7 @@ class Machine(saved: SavedMachine) {
     suspend fun fileData(path: String, profile: String): ByteArray {
         val key = "$profile|$path"
         fileCache.get(key)?.let { return it }
-        val u = "${url.trimEnd('/')}/api/fs/read-data-url".toHttpUrl().newBuilder()
+        val u = "${url.trimEnd('/')}/api/fs/read-data-url".toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("path", path).addQueryParameter("profile", profile).build()
         val (body, code) = http(Request.Builder().url(u))
         if (code !in 200..299) {
