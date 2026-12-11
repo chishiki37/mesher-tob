@@ -349,7 +349,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         removeQueued(id)
         Haptics.tap()
         try {
-            val res = gw.request("session.steer", mapOf("session_id" to sid, "text" to q.text, "profile" to bot.name))
+            // The session service only steers the run it names: the reply on screen, not a later one.
+            val params = mutableMapOf<String, Any?>("session_id" to sid, "text" to q.text, "profile" to bot.name)
+            generation?.let { params["execution_generation"] = it }
+            val res = gw.request("session.steer", params)
             if (res["status"].str == "rejected") {
                 // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
                 if (isStreaming) queuedMessages = listOf(q) + queuedMessages else submit(q.text, emptyList())

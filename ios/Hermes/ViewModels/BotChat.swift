@@ -387,7 +387,10 @@ final class BotChat: Identifiable {
         removeQueued(id)
         Haptics.tap()
         do {
-            let res = try await gateway.request("session.steer", ["session_id": sid, "text": q.text, "profile": bot.name])
+            // The session service only steers the run it names: the reply on screen, not a later one.
+            var params: [String: Any] = ["session_id": sid, "text": q.text, "profile": bot.name]
+            if let generation { params["execution_generation"] = generation }
+            let res = try await gateway.request("session.steer", params)
             if res["status"]?.string == "rejected" {
                 // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
                 if isStreaming { queuedMessages.insert(q, at: 0) } else { await submit(text: q.text, files: []) }
