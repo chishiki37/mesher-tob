@@ -328,6 +328,45 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         queuedMessages = queuedMessages.filter { it.id != id }
     }
 
+    /**
+     * Steer: slip a queued message into the reply that's running now, picked up at the bot's next step
+     * without stopping it (Hermes's `session.steer`). Text only. If the reply has already ended, it's
+     * sent as a normal message; if steering isn't possible, it stays queued.
+     */
+    suspend fun steerQueued(id: String) {
+        val q = queuedMessages.firstOrNull { it.id == id } ?: return
+        if (q.attachments.isNotEmpty()) {
+            bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
+            return
+        }
+        val gw = gateway
+        val sid = runtimeID
+        if (!isStreaming || sid == null || gw == null || gw.state != GatewayClient.State.Ready) {
+            if (!isStreaming) { removeQueued(id); submit(q.text, emptyList()) }
+            else bannerError = "Not connected. It stays queued until ${machine?.label ?: "Hermes"} is back."
+            return
+        }
+        removeQueued(id)
+        Haptics.tap()
+        try {
+            val res = gw.request("session.steer", mapOf("session_id" to sid, "text" to q.text, "profile" to bot.name))
+            if (res["status"].str == "rejected") {
+                // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
+                if (isStreaming) queuedMessages = listOf(q) + queuedMessages else submit(q.text, emptyList())
+            } else {
+                val m = ChatMessage(role = Role.USER, text = q.text, steered = true)
+                // Shown just above the live reply, where the bot picks it up.
+                val i = messages.indexOfLast { it.role == Role.ASSISTANT && it.isStreaming }
+                messages = if (i >= 0) messages.toMutableList().also { it.add(i, m) } else messages + m
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            queuedMessages = listOf(q) + queuedMessages
+            bannerError = if ((e as? RpcError)?.code == 4010) "${bot.displayName} can't be steered mid-reply. It stays queued." else e.message
+        }
+    }
+
     /** True while a queued message is being submitted (claimed by drainQueueIfIdle). */
     private var queueSubmitting = false
     /** The queued message currently being submitted, so a failed submit can put it back. */

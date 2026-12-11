@@ -255,6 +255,8 @@ struct ChatMessage: Identifiable, Hashable {
     var thinkingStartedAt: Date?
     var thinkingDuration: TimeInterval?
     var errorText: String?
+    /// Sent with Steer into a reply that was running (shown with a small label until the transcript reloads).
+    var steered = false
 
     init(id: String = UUID().uuidString, role: Role, text: String) {
         self.id = id

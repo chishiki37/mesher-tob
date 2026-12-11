@@ -221,6 +221,16 @@ private struct QueuedList: View {
                     Image(systemName: "clock").font(.caption)
                     Text(q.preview).font(.subheadline).lineLimit(1)
                     Spacer(minLength: 0)
+                    if chat.isStreaming && q.attachments.isEmpty {
+                        Button { Task { await chat.steerQueued(q.id) } } label: {
+                            Label("Steer", systemImage: "arrow.turn.down.right")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Theme.surface, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Steer this message into the current reply")
+                    }
                     Button { chat.removeQueued(q.id) } label: {
                         Image(systemName: "xmark").font(.caption2.weight(.bold))
                     }

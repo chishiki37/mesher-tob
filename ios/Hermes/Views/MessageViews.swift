@@ -79,6 +79,10 @@ private struct UserBubble: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
+                if message.steered {
+                    Label("Steered into the reply", systemImage: "arrow.turn.down.right")
+                        .font(.caption2).foregroundStyle(Theme.textTertiary)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

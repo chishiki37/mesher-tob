@@ -370,6 +370,41 @@ final class BotChat: Identifiable {
         queuedMessages.removeAll { $0.id == id }
     }
 
+    /// Steer: slip a queued message into the reply that's running now, picked up at the bot's next
+    /// step without stopping it (Hermes's `session.steer`). Text only. If the reply has already
+    /// ended, it's sent as a normal message; if steering isn't possible, it stays queued.
+    func steerQueued(_ id: QueuedMessage.ID) async {
+        guard let q = queuedMessages.first(where: { $0.id == id }) else { return }
+        guard q.attachments.isEmpty else {
+            bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
+            return
+        }
+        guard isStreaming, let sid = runtimeID, let gateway, gateway.state == .ready else {
+            if !isStreaming { removeQueued(id); await submit(text: q.text, files: []) }
+            else { bannerError = "Not connected. It stays queued until \(machine?.label ?? "Hermes") is back." }
+            return
+        }
+        removeQueued(id)
+        Haptics.tap()
+        do {
+            let res = try await gateway.request("session.steer", ["session_id": sid, "text": q.text, "profile": bot.name])
+            if res["status"]?.string == "rejected" {
+                // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
+                if isStreaming { queuedMessages.insert(q, at: 0) } else { await submit(text: q.text, files: []) }
+            } else {
+                var m = ChatMessage(role: .user, text: q.text)
+                m.steered = true
+                // Shown just above the live reply, where the bot picks it up.
+                if let i = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages.insert(m, at: i) }
+                else { messages.append(m) }
+            }
+        } catch {
+            queuedMessages.insert(q, at: 0)
+            bannerError = (error as? GatewayClient.RPCError)?.code == 4010
+                ? "\(bot.displayName) can't be steered mid-reply. It stays queued." : error.localizedDescription
+        }
+    }
+
     /// Sends the oldest queued message once nothing is streaming. The next one waits for that reply.
     private func drainQueueIfIdle() {
         // isLoading is only set while the first attach paints an empty chat; don't wait for it.

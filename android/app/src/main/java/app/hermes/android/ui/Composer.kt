@@ -257,6 +257,14 @@ private fun QueuedList(chat: BotChat) {
                 Icon(Icons.Default.Schedule, null, tint = Theme.textSecondary, modifier = Modifier.size(14.dp))
                 Text(q.preview, color = Theme.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
+                if (chat.isStreaming && q.attachments.isEmpty()) {
+                    val scope = rememberCoroutineScope()
+                    Text("Steer", color = Theme.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(CircleShape).background(Theme.surface)
+                            .clickable { scope.launch { chat.steerQueued(q.id) } }
+                            .semantics { contentDescription = "Steer this message into the current reply" }
+                            .padding(horizontal = 10.dp, vertical = 4.dp))
+                }
                 Icon(Icons.Default.Close, "Remove queued message", tint = Theme.textSecondary,
                     modifier = Modifier.size(16.dp).clickable { chat.removeQueued(q.id) })
             }

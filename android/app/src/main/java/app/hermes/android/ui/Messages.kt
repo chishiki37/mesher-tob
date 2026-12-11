@@ -138,6 +138,7 @@ private fun UserBubble(message: ChatMessage) {
                     DropdownMenuItem({ Text("Copy") }, { copyToClipboard(message.text); menu = false })
                 }
             }
+            if (message.steered) Text("↳ Steered into the reply", color = Theme.textTertiary, fontSize = 11.sp)
         }
     }
 }
