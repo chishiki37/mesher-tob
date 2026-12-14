@@ -39,6 +39,7 @@
 		76E14821A82EE65B7514333F /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B14708DBC5C8843E270AF02 /* VaultView.swift */; };
 		A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */; };
 		A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */; };
+		B27E1D4F6C3E5F7091A23B06 /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -76,6 +77,7 @@
 		7B14708DBC5C8843E270AF02 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
 		A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artifacts.swift; sourceTree = "<group>"; };
 		A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactViews.swift; sourceTree = "<group>"; };
+		B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -164,6 +166,7 @@
 				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
 				36C62D4A2EDECE6053F258BA /* MediaViews.swift */,
 				A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */,
+				B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */,
 				81F98959519CC6180F1042BD /* ProvidersView.swift */,
 			);
 			path = Views;
@@ -290,6 +293,7 @@
 				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,
 				9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */,
 				A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */,
+				B27E1D4F6C3E5F7091A23B06 /* BrowserView.swift in Sources */,
 				078613F3EF2E102559F79392 /* Vault.swift in Sources */,
 				2187D2D675C38BF397E22FAC /* ProvidersView.swift in Sources */,
 				796BA38377C7802D2A49C82A /* Providers.swift in Sources */,

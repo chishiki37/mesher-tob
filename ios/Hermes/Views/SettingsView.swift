@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
     @State private var voice = Voice.shared
+    @State private var confirmClearBrowser = false
+    @State private var browserCleared = false
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
@@ -53,6 +55,18 @@ struct SettingsView: View {
                     Toggle("Read replies aloud", isOn: $voice.readAloud).tint(Theme.success)
                     Text("Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.")
                         .font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+
+                Section("Browser") {
+                    Button(browserCleared ? "Browsing data cleared" : "Clear browsing data", role: .destructive) { confirmClearBrowser = true }
+                        .disabled(browserCleared)
+                    Text("Links from chats and artifacts open in the in-app browser. Its cookies and logins stay on this phone until you clear them.")
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                .confirmationDialog("Clear browsing data?", isPresented: $confirmClearBrowser, titleVisibility: .visible) {
+                    Button("Clear cookies, logins and site data", role: .destructive) {
+                        Task { await BrowserStore.clear(); browserCleared = true }
+                    }
                 }
 
                 Section("About") {

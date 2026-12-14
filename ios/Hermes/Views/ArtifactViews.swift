@@ -66,7 +66,7 @@ struct ArtifactCard: View {
         .disabled(source == nil)
         .accessibilityLabel("\(ref.kind.label) \(ref.name). Open")
         .fullScreenCover(isPresented: $standalone) {
-            if let source { ArtifactStandaloneView(path: ref.path, source: source) }
+            if let source { ArtifactStandaloneView(path: ref.path, source: source).inAppBrowser() }
         }
     }
 }
@@ -99,6 +99,7 @@ struct ArtifactPanel: View {
                     ArtifactPane(book: book, source: source, fullScreen: true, onFullScreen: nil,
                                  onClose: { fullScreen = false })
                 }
+                .inAppBrowser()
             }
         }
     }
@@ -501,6 +502,7 @@ private struct FullScreenChrome: ViewModifier {
 
 /// Renders an HTML artifact with inline JS and no network: opaque `about:blank` origin, injected CSP,
 /// content rules blocking remote / file loads, navigation locked to `about:`, no bridge, non-persistent storage.
+/// Web links the user taps are handed to `openURL` (the in-app browser), never loaded in the sandbox.
 struct SandboxedHTMLView: UIViewRepresentable {
     let html: String
 
@@ -524,7 +526,10 @@ struct SandboxedHTMLView: UIViewRepresentable {
         return wv
     }
 
-    func updateUIView(_ wv: WKWebView, context: Context) { context.coordinator.load(html) }
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        context.coordinator.openURL = context.environment.openURL
+        context.coordinator.load(html)
+    }
 
     static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
         wv.stopLoading()
@@ -534,6 +539,7 @@ struct SandboxedHTMLView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         weak var webView: WKWebView?
+        var openURL: OpenURLAction?
         private var loaded: String?
         private var rulesAdded = false
 
@@ -552,18 +558,29 @@ struct SandboxedHTMLView: UIViewRepresentable {
         }
 
         /// Only the page itself (`about:blank`, anchors, srcdoc) and data/blob subframes; links, redirects,
-        /// meta refresh and form posts are cancelled.
+        /// meta refresh and form posts are cancelled. A tapped web link opens in the in-app browser instead.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? "about"
             let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             if scheme == "about" { return .allow }
+            if mainFrame { openTappedLink(navigationAction) }
             if !mainFrame && (scheme == "data" || scheme == "blob") { return .allow }
             return .cancel
         }
 
-        /// No new windows (`window.open`, target=_blank).
+        /// No new windows (`window.open`, target=_blank); a tapped target=_blank link opens in the in-app browser.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            openTappedLink(navigationAction)
+            return nil
+        }
+
+        /// Only user taps on http(s) links; script-driven navigation stays blocked.
+        private func openTappedLink(_ navigationAction: WKNavigationAction) {
+            guard navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url,
+                  BrowserLogic.isWeb(url), let openURL else { return }
+            Task { @MainActor in openURL(url) }
+        }
     }
 }
 

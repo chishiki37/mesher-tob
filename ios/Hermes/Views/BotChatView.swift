@@ -5,6 +5,7 @@ import SwiftUI
 /// in the title; Routines, side chats and the bot editor live in the menu.
 struct BotChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openBrowser) private var openBrowser
     let bot: Bot
     var sideSessionID: String? = nil
     var isSideChat = false
@@ -78,6 +79,7 @@ struct BotChatView: View {
                     Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
                     Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
                     Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
+                    Button { openBrowser(nil) } label: { Label("Open browser", systemImage: "safari") }
                     Divider()
                     Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
                     Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
