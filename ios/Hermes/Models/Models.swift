@@ -299,7 +299,7 @@ struct ChatMessage: Identifiable, Hashable {
 
             switch role {
             case "user":
-                let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = BrowserProtocol.strip(text).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty, !t.hasPrefix("[System:") else { continue }
                 let split = Self.splitFileRefs(t)
                 var u = ChatMessage(id: "u\(rowID)", role: .user, text: split.text)

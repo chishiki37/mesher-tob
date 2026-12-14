@@ -33,6 +33,10 @@ final class BotChat: Identifiable {
     var workspaceDir: String?
     /// Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone.
     let artifacts = ArtifactBook()
+    /// This chat's in-app browser, which Hermes can drive while "Let Hermes control" is on.
+    let browser: BrowserAgent
+    /// The browser protocol note rides on the first message this screen sends.
+    @ObservationIgnored private var browserProtocolSent = false
 
     var draft = ""
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
@@ -62,6 +66,8 @@ final class BotChat: Identifiable {
         storedID = sideSessionID
         title = isSideChat ? "New chat" : bot.displayName
         modelLabel = bot.model ?? "Default model"
+        browser = BrowserAgent(chatID: id)
+        browser.onResult = { [weak self] text in Task { await self?.submitHidden(text) } }
     }
 
     private var gateway: GatewayClient? { machine?.gateway }
@@ -264,6 +270,7 @@ final class BotChat: Identifiable {
         let files = attachments
         draft = ""
         dictationToken += 1
+        browser.userTookOver()
         if Voice.shared.isListening && !Voice.shared.conversationMode { Voice.shared.stopListening() }
         // The keyboard can write its pending autocorrection back into the field just after
         // it's cleared, bringing the sent text back. Clear it again once that has happened.
@@ -339,7 +346,9 @@ final class BotChat: Identifiable {
 
             // Files ride in the prompt as `@file:` references, ahead of what you typed.
             let body = [fileRefs.joined(separator: "\n"), text].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            let promptText = body.isEmpty ? "What do you see in this image?" : body
+            var promptText = body.isEmpty ? "What do you see in this image?" : body
+            let addsProtocol = !browserProtocolSent
+            if addsProtocol { promptText += BrowserProtocol.preamble }
             var params: [String: Any] = ["session_id": sid, "text": promptText,
                                          "profile": bot.name]
             if canonical {
@@ -350,6 +359,7 @@ final class BotChat: Identifiable {
             Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical) queued=\(fromQueue)")
             let res = try await gateway.request("prompt.submit", params)
             if let g = res["execution_generation"]?.double { generation = Int(g) }
+            if addsProtocol { browserProtocolSent = true }
             Log.chat("submit ok: \(Log.brief(res))")
             submittingQueued = nil
             queuedBubblesAdded = false
@@ -358,7 +368,26 @@ final class BotChat: Identifiable {
         }
     }
 
+    /// Browser results go back as a hidden message (kept out of the transcript), starting Hermes's next step.
+    private func submitHidden(_ text: String) async {
+        guard let gateway, !isStreaming, queuedMessages.isEmpty else { return }
+        var placeholder = ChatMessage(role: .assistant, text: "")
+        placeholder.isStreaming = true
+        messages.append(placeholder)
+        isStreaming = true
+        do {
+            let sid = try await ensureSession()
+            var params: [String: Any] = ["session_id": sid, "text": text, "profile": bot.name, "display_kind": "hidden"]
+            if canonical { params["submission_id"] = UUID().uuidString.lowercased() }
+            let res = try await gateway.request("prompt.submit", params)
+            if let g = res["execution_generation"]?.double { generation = Int(g) }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
     func stop() async {
+        browser.userTookOver()
         guard let sid = runtimeID, let gateway else { return }
         Haptics.soft()
         statusLine = "Stopping…"
@@ -435,7 +464,7 @@ final class BotChat: Identifiable {
     /// Sends the oldest queued message once nothing is streaming. The next one waits for that reply.
     private func drainQueueIfIdle() {
         // isLoading is only set while the first attach paints an empty chat; don't wait for it.
-        guard !isStreaming, !queueSubmitting, !queuedMessages.isEmpty else { return }
+        guard !isStreaming, !queueSubmitting, !queuedMessages.isEmpty, !browser.running else { return }
         guard gateway?.state == .ready else { return }   // stays queued until we reconnect
         // Claim the turn now: the submit below starts in a new task, and a second drain
         // (turn end + reconnect) must not send the next queued message in the meantime.
@@ -547,6 +576,9 @@ final class BotChat: Identifiable {
                 m.tools = m.tools.map { var t = $0; t.done = true; return t }
                 m.isStreaming = false
             }
+            let reply = messages.last(where: { $0.role == .assistant })?.text ?? finalText
+            let browserActions = p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
+                ? nil : BrowserProtocol.actions(in: reply)
             finishTurn()
             Haptics.success()
             speakReplyIfNeeded()
@@ -554,6 +586,8 @@ final class BotChat: Identifiable {
             // messages sent from the Webapp, Desktop or the CLI while this screen was open.
             Task {
                 await reloadTranscript()
+                // The reply ended with a browser block: run it (your queued messages win).
+                if let browserActions, queuedMessages.isEmpty { browser.handle(browserActions) }
                 drainQueueIfIdle()
                 await machine?.loadBots()
             }

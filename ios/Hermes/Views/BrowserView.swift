@@ -83,6 +83,7 @@ final class BrowserModel {
     var canGoBack = false
     var canGoForward = false
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
+    @ObservationIgnored private let navigator = BrowserNavigator()
 
     init() {
         let cfg = WKWebViewConfiguration()
@@ -90,6 +91,8 @@ final class BrowserModel {
         cfg.allowsInlineMediaPlayback = true
         webView = WKWebView(frame: .zero, configuration: cfg)
         webView.allowsBackForwardNavigationGestures = true
+        webView.navigationDelegate = navigator
+        webView.uiDelegate = navigator
         observers = [
             webView.observe(\.url) { [weak self] wv, _ in Task { @MainActor in self?.url = wv.url } },
             webView.observe(\.title) { [weak self] wv, _ in Task { @MainActor in self?.title = wv.title ?? "" } },
@@ -104,12 +107,20 @@ final class BrowserModel {
 }
 
 /// Full-screen browser: address / search bar, back, forward, reload, share, open in Safari, close.
+/// Given a chat's agent, it shows that chat's page, the "Let Hermes control" switch and the action strip.
 struct BrowserView: View {
     let initialURL: URL?
+    var agent: BrowserAgent?
     @Environment(\.dismiss) private var dismiss
-    @State private var model = BrowserModel()
+    @State private var model: BrowserModel
     @State private var address = ""
     @FocusState private var addressFocused: Bool
+
+    init(initialURL: URL?, agent: BrowserAgent? = nil) {
+        self.initialURL = initialURL
+        self.agent = agent
+        _model = State(initialValue: agent?.model ?? BrowserModel())
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -120,11 +131,14 @@ struct BrowserView: View {
                     ProgressView(value: model.progress).tint(Theme.textPrimary).frame(height: 2)
                 }
             }
+            .overlay(alignment: .bottom) { actionStrip }
+            if let agent { controlRow(agent) }
             bottomBar
         }
         .background(Theme.background.ignoresSafeArea())
         .onAppear {
-            if let initialURL { model.load(initialURL) } else { addressFocused = true }
+            address = model.url?.absoluteString ?? ""
+            if let initialURL { model.load(initialURL) } else if model.url == nil && agent?.running != true { addressFocused = true }
         }
         .onChange(of: model.url) { _, u in if !addressFocused { address = u?.absoluteString ?? "" } }
     }
@@ -182,6 +196,31 @@ struct BrowserView: View {
         .overlay(alignment: .top) { Rectangle().fill(Theme.stroke).frame(height: 1) }
     }
 
+    @ViewBuilder
+    private var actionStrip: some View {
+        if let step = agent?.strip {
+            Label(step, systemImage: "sparkles")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .foregroundStyle(Theme.onPrimary)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Theme.textPrimary.opacity(0.85), in: Capsule())
+                .padding(.bottom, 10)
+                .transition(.opacity)
+                .animation(.snappy, value: step)
+        }
+    }
+
+    private func controlRow(_ agent: BrowserAgent) -> some View {
+        Toggle(isOn: Binding(get: { agent.enabled }, set: { agent.enabled = $0 })) {
+            Label("Let Hermes control", systemImage: "sparkles").font(.footnote.weight(.medium))
+        }
+        .tint(Theme.success)
+        .foregroundStyle(Theme.textPrimary)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .background(Theme.surface)
+    }
+
     private func go() {
         guard let url = BrowserLogic.url(for: address) else { return }
         addressFocused = false
@@ -192,36 +231,24 @@ struct BrowserView: View {
 private struct BrowserWebView: UIViewRepresentable {
     let model: BrowserModel
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> WKWebView {
-        model.webView.navigationDelegate = context.coordinator
-        model.webView.uiDelegate = context.coordinator
-        return model.webView
-    }
+    func makeUIView(context: Context) -> WKWebView { model.webView }
 
     func updateUIView(_ wv: WKWebView, context: Context) {}
+}
 
-    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
-        wv.stopLoading()
-        wv.navigationDelegate = nil
-        wv.uiDelegate = nil
+/// Web pages load in the browser; mailto:, tel:, App Store and other app links go to the system.
+final class BrowserNavigator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
+        if ["http", "https", "about", "data", "blob"].contains(scheme) { return .allow }
+        await UIApplication.shared.open(url)
+        return .cancel
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        /// Web pages load here; mailto:, tel:, App Store and other app links go to the system.
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
-            if ["http", "https", "about", "data", "blob"].contains(scheme) { return .allow }
-            await UIApplication.shared.open(url)
-            return .cancel
-        }
-
-        /// target=_blank and window.open load in the same view (single tab).
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
-            return nil
-        }
+    /// target=_blank and window.open load in the same view (single tab).
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
+        return nil
     }
 }

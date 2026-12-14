@@ -5,7 +5,6 @@ import SwiftUI
 /// in the title; Routines, side chats and the bot editor live in the menu.
 struct BotChatView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openBrowser) private var openBrowser
     let bot: Bot
     var sideSessionID: String? = nil
     var isSideChat = false
@@ -53,6 +52,22 @@ struct BotChatView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
+        // Links open in this chat's browser, the one Hermes can see and drive.
+        .environment(\.openURL, OpenURLAction { url in
+            guard BrowserLogic.isWeb(url), let chat else { return .systemAction }
+            chat.browser.open(url)
+            return .handled
+        })
+        .environment(\.openBrowser, { url in chat?.browser.open(url) })
+        .sheet(isPresented: Binding(get: { chat?.browser.showing ?? false }, set: { chat?.browser.showing = $0 })) {
+            if let browser = chat?.browser {
+                // Half height while Hermes drives it, so the chat stays visible and usable above.
+                BrowserView(initialURL: nil, agent: browser)
+                    .presentationDetents([.medium, .large], selection: Binding(get: { browser.detent }, set: { browser.detent = $0 }))
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                    .presentationDragIndicator(.visible)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbar {
@@ -79,7 +94,7 @@ struct BotChatView: View {
                     Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
                     Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
                     Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
-                    Button { openBrowser(nil) } label: { Label("Open browser", systemImage: "safari") }
+                    Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
                     Divider()
                     Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
                     Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
@@ -142,6 +157,10 @@ struct BotChatView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let ask = chat.browser.ask {
+                BrowserAskCard(ask: ask, onAllow: { chat.browser.allow() }, onDismiss: { chat.browser.dismissAsk() })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let c = chat.pendingClarify {
                 ClarifyCard(clarify: c) { answers in Task { await chat.answerClarify(answers) } }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -165,6 +184,7 @@ struct BotChatView: View {
         .frame(maxWidth: Theme.maxContentWidth)
         .animation(.snappy, value: chat.pendingApproval)
         .animation(.snappy, value: chat.pendingClarify)
+        .animation(.snappy, value: chat.browser.ask)
         .animation(.snappy, value: chat.statusLine)
         .animation(.snappy, value: voice.conversationMode)
     }
