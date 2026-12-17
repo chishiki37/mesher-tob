@@ -57,7 +57,10 @@ final class BotChat: Identifiable {
     @ObservationIgnored private var currentTurn: String?
     @ObservationIgnored private var appliedOffsets: [String: Int] = [:]
 
+    private let cacheID: UUID
+
     init(machine: Machine, bot: Bot, sideSessionID: String? = nil, isSideChat: Bool = false) {
+        cacheID = machine.cacheID
         self.machine = machine
         self.bot = bot
         self.isSideChat = isSideChat
@@ -231,7 +234,8 @@ final class BotChat: Identifiable {
     /// Feeds finished file-tool calls to the artifact panel. Live calls whose content the args don't
     /// carry (V4A patches) are read from the machine right away, so that version is kept.
     private func syncArtifacts(_ tools: [ToolActivity]? = nil, live: Bool, older: Bool = false) {
-        if let machine, let key = transcriptID ?? runtimeID { artifacts.bind(machineID: machine.id, key: key) }
+        guard machine?.cacheID == cacheID else { return }
+        if let key = transcriptID ?? runtimeID { artifacts.bind(machineID: cacheID, key: key) }
         let fetch = artifacts.ingest(tools ?? messages.flatMap(\.tools), cwd: workspaceDir, live: live, older: older)
         guard live, !fetch.isEmpty, let machine else { return }
         let profile = bot.name

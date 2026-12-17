@@ -113,7 +113,7 @@ struct ChatsView: View {
 
     /// Every machine's last good list, so chats stay put while a machine reconnects.
     private var items: [ChatListItem] {
-        store.machines.flatMap(\.cachedChats).sorted { $0.date > $1.date }
+        store.machines.filter(\.isSignedIn).flatMap(\.cachedChats).sorted { $0.date > $1.date }
     }
 
     private func load() async {

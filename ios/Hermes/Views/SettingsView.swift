@@ -4,6 +4,10 @@ import UIKit
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLockEnabled") private var lockEnabled = false
+    @State private var lockRequest = UUID()
+    @State private var checkingLock = false
+    @State private var lockFailed = false
     @State private var showAdd = false
     @State private var voice = Voice.shared
     @State private var confirmClearBrowser = false
@@ -51,6 +55,23 @@ struct SettingsView: View {
                     .listRowBackground(Theme.surface)
                 }
 
+                Section("Privacy") {
+                    Toggle("Lock app", isOn: Binding(get: { lockEnabled }, set: { value in
+                        let request = lockRequest
+                        checkingLock = true
+                        Task {
+                            let ok = await DeviceAuth.authenticate(value ? "Enable app lock" : "Disable app lock")
+                            guard request == lockRequest else { return }
+                            checkingLock = false
+                            lockFailed = !ok
+                            if ok { lockEnabled = value }
+                        }
+                    })).disabled(checkingLock)
+                        .onDisappear { lockRequest = UUID(); checkingLock = false }
+                    Text("Require device authentication when opening the app or returning from the background.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if lockFailed { Text("Check your device passcode settings and try again.").foregroundStyle(.red) }
+                }
                 Section("Voice") {
                     Toggle("Read replies aloud", isOn: $voice.readAloud).tint(Theme.success)
                     Text("Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.")
@@ -182,6 +203,7 @@ private struct MachineDetailView: View {
     @State private var token = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var confirmSignOut = false
     @State private var confirmRemove = false
     @State private var acceptHTTP = false
 
@@ -230,7 +252,12 @@ private struct MachineDetailView: View {
                 }
                 if machine.isSignedIn {
                     Button("Reconnect") { Task { await machine.connect() } }
-                    Button("Sign out", role: .destructive) { machine.signOut() }
+                    Button("Sign out", role: .destructive) { confirmSignOut = true }
+                        .confirmationDialog("Sign out of this machine?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                            Button("Sign out", role: .destructive) { token = ""; machine.signOut() }
+                        } message: {
+                            Text("This clears local bot details, chat previews and cached artifacts. Files and chats on the machine stay intact.")
+                        }
                 }
             }
             .disabled(!ServerSettings.permits(machine.saved) && !acceptHTTP)

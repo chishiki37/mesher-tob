@@ -45,6 +45,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
     }
 
+    private val cacheID = machine.cacheID
     private val machineRef = WeakReference(machine)
     val machine: Machine? get() = machineRef.get()
     val requestedSessionID: String? = sideSessionID
@@ -232,7 +233,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     private fun syncArtifacts(tools: List<ToolActivity>? = null, live: Boolean, older: Boolean = false) {
         val m = machine
         val key = transcriptID ?: runtimeID
-        if (m != null && key != null) artifacts.bind(m.id, key)
+        if (m?.cacheID != cacheID) return
+        if (key != null) artifacts.bind(cacheID, key)
         val fetch = artifacts.ingest(tools ?: messages.flatMap { it.tools }, workspaceDir, live, older)
         if (!live || fetch.isEmpty() || m == null) return
         val profile = bot.name

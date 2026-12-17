@@ -69,7 +69,7 @@ fun ChatsScreen() {
     val connectedCount = AppStore.machines.count { it.isConnected }
     LaunchedEffect(AppStore.allBots.size, connectedCount) { load() }
 
-    val items = AppStore.machines.flatMap { it.cachedChats }.sortedByDescending { it.date }
+    val items = AppStore.machines.filter { it.isSignedIn }.flatMap { it.cachedChats }.sortedByDescending { it.date }
     val q = query.trim()
     val filtered = if (q.isEmpty()) items else items.filter {
         it.title.contains(q, true) || it.preview.contains(q, true) || it.bot.displayName.contains(q, true)

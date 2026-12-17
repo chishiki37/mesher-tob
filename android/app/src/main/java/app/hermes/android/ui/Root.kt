@@ -33,7 +33,17 @@ fun RootScreen() {
     BackHandler(enabled = Nav.overlays.isNotEmpty() || (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isNotEmpty()) {
         Nav.back()
     }
-    LaunchedEffect(Unit) { if (!AppStore.anySignedIn) Nav.push("settings") { SettingsScreen() } }
+    val signedIn = AppStore.machines.filter { it.isSignedIn }.map { it.id }.toSet()
+    LaunchedEffect(signedIn) {
+        fun signedOut(route: ChatRoute): Boolean = when (route) {
+            is ChatRoute.BotChatRoute -> route.bot.machineID !in signedIn
+            is ChatRoute.Side -> route.bot.machineID !in signedIn
+            is ChatRoute.Group -> route.machineID !in signedIn
+        }
+        Nav.botsStack.removeAll(::signedOut)
+        Nav.chatsStack.removeAll(::signedOut)
+    }
+    LaunchedEffect(Unit) { if (!AppStore.anySignedIn && Nav.overlays.isEmpty()) Nav.push("settings") { SettingsScreen() } }
 
     Box(Modifier.fillMaxSize().background(Theme.background)) {
         Column(Modifier.fillMaxSize()) {

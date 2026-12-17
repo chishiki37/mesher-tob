@@ -17,7 +17,7 @@ struct HermesApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            LockGate()
                 .environment(store)
                 .preferredColorScheme(appearance.colorScheme)
                 .task { await store.connectAll() }
@@ -26,6 +26,65 @@ struct HermesApp: App {
         }
     }
 }
+
+private struct LockGate: View {
+    @AppStorage("appLockEnabled") private var enabled = false
+    @Environment(\.scenePhase) private var phase
+    @State private var unlocked = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var generation = 0
+
+    var body: some View {
+        Group {
+            if enabled && !unlocked {
+                VStack(spacing: 20) {
+                    Image(systemName: "lock.fill").font(.largeTitle)
+                    Text("App locked").font(.title2.bold())
+                    Button("Unlock") {
+                        let attempt = generation
+                        busy = true
+                        Task {
+                            let ok = await DeviceAuth.authenticate("Unlock Mesher Tob")
+                            guard attempt == generation else { return }
+                            busy = false
+                            failed = !ok
+                            unlocked = ok
+                        }
+                    }.buttonStyle(.borderedProminent).disabled(busy)
+                    if failed { Text("Check your device passcode settings and try again.").font(.footnote) }
+                }.padding()
+            } else {
+                RootView()
+            }
+        }
+        .onChange(of: phase) { _, next in
+            if next == .background {
+                generation += 1
+                busy = false
+                unlocked = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { note in
+            guard enabled, let scene = note.object as? UIWindowScene else { return }
+            // Cover presented sheets as well as the root during the app switcher snapshot.
+            for window in scene.windows where window.isKeyWindow {
+                let cover = PrivacyCover(frame: window.bounds)
+                cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                cover.backgroundColor = .systemBackground
+                window.addSubview(cover)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { note in
+            guard let scene = note.object as? UIWindowScene else { return }
+            for window in scene.windows {
+                window.subviews.filter { $0 is PrivacyCover }.forEach { $0.removeFromSuperview() }
+            }
+        }
+    }
+}
+
+private final class PrivacyCover: UIView {}
 
 /// Two tabs: **Bots** (the default, Bot Mode across every machine) and
 /// **Chats** (every ordinary conversation, newest first). Each tab keeps its
@@ -50,6 +109,16 @@ struct RootView: View {
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
             .onAppear { if !store.anySignedIn { showSettings = true } }
+            .onChange(of: store.machines.filter(\.isSignedIn).map(\.id)) { _, ids in
+                func signedOut(_ route: ChatRoute) -> Bool {
+                    switch route {
+                    case .bot(let bot), .side(let bot, _, _): return !ids.contains(bot.machineID)
+                    case .group(let id, _, _): return !ids.contains(id)
+                    }
+                }
+                botsPath.removeAll(where: signedOut)
+                chatsPath.removeAll(where: signedOut)
+            }
             .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }

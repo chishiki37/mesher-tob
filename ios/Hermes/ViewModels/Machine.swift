@@ -61,11 +61,13 @@ final class Machine: Identifiable {
 
     init(saved: SavedMachine) {
         id = saved.id
+        cacheID = UserDefaults.standard.string(forKey: "cache." + saved.id.uuidString)
+            .flatMap { UUID(uuidString: $0) } ?? saved.id
         label = saved.label
         url = saved.url
         tokens = ServerSettings.permits(saved) ? ServerSettings.tokens(for: saved.id) : nil
         if tokens != nil { status = .connecting; shownStatus = .connecting }
-        restoreCache()
+        if isSignedIn { restoreCache() } else { deleteCache() }
 
         gateway.onEvent = { [weak self] e in
             guard let self else { return }
@@ -127,7 +129,7 @@ final class Machine: Identifiable {
     }
 
     private func adopt(_ t: AuthTokens) async throws {
-        invalidateSession()
+        if isSignedIn { signOut() } else { invalidateSession() }
         let epoch = sessionEpoch
         connecting = true
         defer { if epoch == sessionEpoch { connecting = false } }
@@ -151,6 +153,8 @@ final class Machine: Identifiable {
         onConnected?(self)
     }
 
+    @ObservationIgnored var onSignOut: ((Machine) -> Void)?
+
     func signOut() {
         invalidateSession()
         connecting = false
@@ -159,7 +163,12 @@ final class Machine: Identifiable {
         gateway.disconnect(reason: "signed out")
         ServerSettings.setTokens(nil, for: id)
         tokens = nil
-        rooms = []; avatars = [:]   // bots and chats stay listed until the machine is removed
+        onSignOut?(self)
+        rooms = []; avatars = [:]; avatarRequests.removeAll()
+        fileCache.removeAllObjects()
+        deleteCache()
+        cacheID = UUID()
+        UserDefaults.standard.set(cacheID.uuidString, forKey: "cache." + id.uuidString)
         status = .signedOut
     }
 
@@ -260,10 +269,12 @@ final class Machine: Identifiable {
     // MARK: Roster
 
     func loadBots() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready else { return }
         isLoading = bots.isEmpty
         defer { isLoading = false }
         guard let res = try? await gateway.request("profiles.list", ["include_sessions": true]) else { return }
+        guard epoch == sessionEpoch, isSignedIn else { return }
         profileRows = res["profiles"]?.array ?? []
         saveCache()
         bots = (res["profiles"]?.array ?? []).compactMap { Bot(row: $0, machineID: id) }.sorted { a, b in
@@ -277,12 +288,14 @@ final class Machine: Identifiable {
 
     /// Uploaded / generated portrait first, then the bot's pet, else the blob face.
     func loadAvatar(_ bot: Bot, force: Bool = false) {
+        let epoch = sessionEpoch
         guard force || !avatarRequests.contains(bot.name) else { return }
         avatarRequests.insert(bot.name)
         Task {
             if bot.hasAvatar,
                let res = try? await gateway.request("profiles.get_asset", ["name": bot.name, "asset": "avatar"]),
                res["found"]?.bool == true, let img = Self.image(fromDataURL: res["data"]?.string) {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 return
             }
@@ -290,9 +303,11 @@ final class Machine: Identifiable {
                info["enabled"]?.bool == true, let slug = info["slug"]?.string, !slug.isEmpty,
                let thumb = try? await gateway.request("pet.thumb", ["slug": slug, "profile": bot.name]),
                let img = Self.image(fromDataURL: thumb["dataUri"]?.string) {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 return
             }
+            guard epoch == sessionEpoch, isSignedIn else { return }
             if force { avatars[bot.name] = nil }
         }
     }
@@ -305,8 +320,10 @@ final class Machine: Identifiable {
     // MARK: Group chats
 
     func loadRooms() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready,
               let res = try? await gateway.request("groups.list", ["limit": 50]) else { return }
+        guard epoch == sessionEpoch, isSignedIn else { return }
         rooms = (res["rooms"]?.array ?? []).compactMap { Room(json: $0, machineID: id) }
     }
 
@@ -344,6 +361,7 @@ final class Machine: Identifiable {
     }
 
     func refreshChats() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready, !bots.isEmpty else { return }
         await withTaskGroup(of: (String, [ChatListItem]?).self) { group in
             for bot in bots {
@@ -355,12 +373,12 @@ final class Machine: Identifiable {
                 }
             }
             for await (name, rows) in group {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 guard let rows else {
                     continue
                 }
                 // Merge, never shrink: chats the server didn't return this time (past its page,
-                // hidden by another app…) stay. Only deleting a chat here or removing the
-                // machine takes a row away.
+                // hidden by another app…) stay until deletion or sign-out.
                 let fresh = Set(rows.map(\.sessionID))
                 chatCache[name] = (rows + (chatCache[name] ?? []).filter { !fresh.contains($0.sessionID) })
                     .sorted { $0.date > $1.date }
@@ -408,19 +426,23 @@ final class Machine: Identifiable {
     func forgetChat(_ item: ChatListItem) {
         chatCache[item.bot.name]?.removeAll { $0.sessionID == item.sessionID }
         saveCache()
-        ArtifactBook.forget(machineID: id, key: item.sessionID)
+        ArtifactBook.forget(machineID: cacheID, key: item.sessionID)
     }
 
-    // MARK: On-device cache (bots + chat list), kept until the machine is removed
+    // MARK: On-device cache (bots + chat list), cleared on sign-out
 
     private struct CachedChat: Codable { let id: String; let title: String; let preview: String; let date: Date }
     private struct CacheFile: Codable { var profiles: [JSONValue]; var chats: [String: [CachedChat]] }
+
+    // Build 10 used the machine ID. Rotate the storage key at account boundaries
+    // so a late write from an old chat cannot be read by the next account.
+    private(set) var cacheID: UUID
 
     private var cacheURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("machines", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("\(id.uuidString).json")
+        return dir.appendingPathComponent("\(cacheID.uuidString).json")
     }
 
     private func restoreCache() {
@@ -435,6 +457,7 @@ final class Machine: Identifiable {
     }
 
     private func saveCache() {
+        guard isSignedIn else { return }
         let chats = chatCache.mapValues { $0.map { CachedChat(id: $0.sessionID, title: $0.title, preview: $0.preview, date: $0.date) } }
         guard let data = try? JSONEncoder().encode(CacheFile(profiles: profileRows, chats: chats)) else { return }
         var destination = cacheURL
@@ -444,10 +467,9 @@ final class Machine: Identifiable {
         try? destination.setResourceValues(values)
     }
 
-    /// Called when the machine is removed from the app.
     func deleteCache() {
         try? FileManager.default.removeItem(at: cacheURL)
-        ArtifactBook.forgetAll(machineID: id)
+        ArtifactBook.forgetAll(machineID: cacheID)
         bots = []; chatCache = [:]; profileRows = []
     }
 
@@ -644,6 +666,7 @@ final class Machine: Identifiable {
     /// A file on this machine, as Hermes Desktop reads one for a chat (`GET /api/fs/read-data-url`,
     /// up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
     func fileData(path: String, profile: String) async throws -> Data {
+        let epoch = sessionEpoch
         let key = "\(profile)|\(path)" as NSString
         if let hit = fileCache.object(forKey: key) { return hit as Data }
         var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-data-url"), resolvingAgainstBaseURL: false)!
@@ -660,6 +683,7 @@ final class Machine: Identifiable {
         guard let comma = dataURL.firstIndex(of: ","), let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else {
             throw GatewayClient.RPCError(code: -1, message: "The machine sent an unreadable file.")
         }
+        guard epoch == sessionEpoch, isSignedIn else { throw CancellationError() }
         fileCache.setObject(data as NSData, forKey: key, cost: data.count)
         return data
     }

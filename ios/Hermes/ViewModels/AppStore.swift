@@ -15,6 +15,14 @@ final class AppStore {
     }
 
     private func wire(_ m: Machine) {
+        m.onSignOut = { [weak self] machine in
+            guard let self else { return }
+            if self.chat?.machine === machine {
+                self.chat?.browser.enabled = false
+                self.chat = nil
+            }
+            if self.group?.machine === machine { self.group?.close(); self.group = nil }
+        }
         m.onEvent = { [weak self] machine, event in self?.route(event, from: machine) }
         m.onServerRequest = { [weak self] machine, req in self?.route(req, from: machine) }
         m.onConnected = { [weak self] machine in
@@ -61,7 +69,6 @@ final class AppStore {
 
     func remove(_ m: Machine) {
         m.signOut()
-        m.deleteCache()
         if chat?.machine === m { chat = nil }
         if group?.machine === m { group = nil }
         machines.removeAll { $0 === m }
@@ -78,7 +85,7 @@ final class AppStore {
     // MARK: Opening chats
 
     func openBotChat(_ bot: Bot, sessionID: String? = nil, side: Bool = false) {
-        guard let m = machine(bot.machineID) else { return }
+        guard let m = machine(bot.machineID), m.isSignedIn else { return }
         if let c = chat, c.bot.id == bot.id, c.isSideChat == side, c.requestedSessionID == sessionID {
             if !c.isStreaming { Task { await c.attach() } }   // returning to it: pick up anything new
             return
@@ -89,7 +96,7 @@ final class AppStore {
     }
 
     func openGroup(machineID: UUID, roomID: String, name: String) {
-        guard let m = machine(machineID) else { return }
+        guard let m = machine(machineID), m.isSignedIn else { return }
         if group?.roomID == roomID { return }
         group?.close()
         let g = GroupChat(machine: m, roomID: roomID, name: name)

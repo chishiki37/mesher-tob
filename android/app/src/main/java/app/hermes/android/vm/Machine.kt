@@ -72,6 +72,10 @@ sealed class MachineStatus {
  */
 class Machine(saved: SavedMachine) {
     val id: String = saved.id
+    // Existing installs use the machine ID until the account changes.
+    private val cacheKeys = AppContext.app.getSharedPreferences("machineCaches", android.content.Context.MODE_PRIVATE)
+    var cacheID = cacheKeys.getString(id, null) ?: id
+        private set
     var label by mutableStateOf(saved.label)
     var url by mutableStateOf(saved.url)
     var tokens by mutableStateOf(if (ServerSettings.permits(saved)) ServerSettings.tokens(saved.id) else null)
@@ -112,7 +116,7 @@ class Machine(saved: SavedMachine) {
     val gateway = GatewayClient()
     var bots by mutableStateOf<List<Bot>>(emptyList())
     var rooms by mutableStateOf<List<Room>>(emptyList())
-    /** Last good chat list per bot name, kept until the machine is removed. */
+    /** Last good chat list per bot name, cleared on sign-out. */
     val chatCache = mutableStateMapOf<String, List<ChatListItem>>()
     private var profileRows: List<JsonElement> = emptyList()
     val avatars = mutableStateMapOf<String, ImageBitmap>()
@@ -129,7 +133,7 @@ class Machine(saved: SavedMachine) {
 
     init {
         if (tokens != null) status = MachineStatus.Connecting
-        restoreCache()
+        if (isSignedIn) restoreCache() else deleteCache()
         gateway.onEvent = { e ->
             if (e.type == "groups.changed") AppScope.launch { loadRooms() }
             onEvent?.invoke(this, e)
@@ -177,6 +181,7 @@ class Machine(saved: SavedMachine) {
     }
 
     private suspend fun adopt(t: AuthTokens) {
+        if (isSignedIn) signOut()
         val epoch = ++sessionEpoch
         reconnectJob?.cancel()
         reconnectJob = null
@@ -211,6 +216,8 @@ class Machine(saved: SavedMachine) {
         onConnected?.invoke(this)
     }
 
+    var onSignOut: ((Machine) -> Unit)? = null
+
     fun signOut() {
         ++sessionEpoch
         connecting = false
@@ -220,7 +227,12 @@ class Machine(saved: SavedMachine) {
         gateway.disconnect("signed out")
         ServerSettings.setTokens(null, id)
         tokens = null
-        rooms = emptyList(); avatars.clear()   // bots and chats stay listed until the machine is removed
+        onSignOut?.invoke(this)
+        rooms = emptyList(); avatars.clear(); avatarRequests.clear()
+        fileCache.evictAll()
+        deleteCache()
+        cacheID = newId()
+        cacheKeys.edit().putString(id, cacheID).apply()
         status = MachineStatus.SignedOut
     }
 
@@ -308,10 +320,12 @@ class Machine(saved: SavedMachine) {
     // Roster
 
     suspend fun loadBots() {
+        val epoch = sessionEpoch
         if (gateway.state != GatewayClient.State.Ready) return
         isLoading = bots.isEmpty()
         try {
             val res = try { gateway.request("profiles.list", mapOf("include_sessions" to true)) } catch (_: Exception) { return }
+            if (epoch != sessionEpoch || !isSignedIn) return
             profileRows = res["profiles"].arr.orEmpty()
             saveCache()
             bots = profileRows.mapNotNull { Bot.fromRow(it, id) }.sortedWith(
@@ -324,13 +338,14 @@ class Machine(saved: SavedMachine) {
 
     /** Uploaded / generated portrait first, then the bot's pet, else the blob face. */
     fun loadAvatar(bot: Bot, force: Boolean = false) {
+        val epoch = sessionEpoch
         if (!force && avatarRequests.contains(bot.name)) return
         avatarRequests.add(bot.name)
         AppScope.launch {
             if (bot.hasAvatar) {
                 val res = try { gateway.request("profiles.get_asset", mapOf("name" to bot.name, "asset" to "avatar")) } catch (_: Exception) { null }
                 if (res["found"].bool == true) {
-                    imageFromDataURL(res["data"].str)?.let { avatars[bot.name] = it; return@launch }
+                    imageFromDataURL(res["data"].str)?.let { if (epoch == sessionEpoch && isSignedIn) avatars[bot.name] = it; return@launch }
                 }
             }
             try {
@@ -338,18 +353,20 @@ class Machine(saved: SavedMachine) {
                 val slug = info["slug"].str
                 if (info["enabled"].bool == true && !slug.isNullOrEmpty()) {
                     val thumb = gateway.request("pet.thumb", mapOf("slug" to slug, "profile" to bot.name))
-                    imageFromDataURL(thumb["dataUri"].str)?.let { avatars[bot.name] = it; return@launch }
+                    imageFromDataURL(thumb["dataUri"].str)?.let { if (epoch == sessionEpoch && isSignedIn) avatars[bot.name] = it; return@launch }
                 }
             } catch (_: Exception) {}
-            if (force) avatars.remove(bot.name)
+            if (force && epoch == sessionEpoch) avatars.remove(bot.name)
         }
     }
 
     // Group chats
 
     suspend fun loadRooms() {
+        val epoch = sessionEpoch
         if (gateway.state != GatewayClient.State.Ready) return
         val res = try { gateway.request("groups.list", mapOf("limit" to 50)) } catch (_: Exception) { return }
+        if (epoch != sessionEpoch || !isSignedIn) return
         rooms = res["rooms"].arr.orEmpty().mapNotNull { Room.fromJson(it, id) }
     }
 
@@ -378,8 +395,9 @@ class Machine(saved: SavedMachine) {
 
     val cachedChats: List<ChatListItem> get() = chatCache.values.flatten().sortedByDescending { it.date }
 
-    /** Merge, never shrink: only deleting a chat here or removing the machine takes a row away. */
+    /** Merge, never shrink: only deleting a chat here or signing out takes a row away. */
     suspend fun refreshChats() {
+        val epoch = sessionEpoch
         if (gateway.state != GatewayClient.State.Ready || bots.isEmpty()) return
         val results = coroutineScope {
             bots.map { bot ->
@@ -390,6 +408,7 @@ class Machine(saved: SavedMachine) {
                 }
             }.awaitAll()
         }
+        if (epoch != sessionEpoch || !isSignedIn) return
         for ((name, rows) in results) {
             if (rows == null) { continue }
             val fresh = rows.map { it.sessionID }.toSet()
@@ -425,12 +444,12 @@ class Machine(saved: SavedMachine) {
     fun forgetChat(item: ChatListItem) {
         chatCache[item.bot.name] = chatCache[item.bot.name].orEmpty().filter { it.sessionID != item.sessionID }
         saveCache()
-        ArtifactBook.forget(id, item.sessionID)
+        ArtifactBook.forget(cacheID, item.sessionID)
     }
 
-    // On-device cache (bots + chat list), kept until the machine is removed
+    // On-device cache (bots + chat list), cleared on sign-out
 
-    private val cacheFile: File get() = File(File(AppContext.app.filesDir, "machines").apply { mkdirs() }, "$id.json")
+    private val cacheFile: File get() = File(File(AppContext.app.filesDir, "machines").apply { mkdirs() }, "$cacheID.json")
 
     private fun restoreCache() {
         val j = try { parseJson(cacheFile.readText()) } catch (_: Exception) { null } ?: return
@@ -447,17 +466,19 @@ class Machine(saved: SavedMachine) {
     }
 
     private fun saveCache() {
+        if (!isSignedIn) return
         val chats = chatCache.mapValues { (_, list) ->
             list.map { mapOf("id" to it.sessionID, "title" to it.title, "preview" to it.preview, "date" to it.date) }
         }
         val text = toJson(mapOf("profiles" to JsonArray(profileRows), "chats" to chats)).toString()
         val f = cacheFile
-        AppScope.launch(Dispatchers.IO) { try { f.writeText(text) } catch (_: Exception) {} }
+        AppScope.launch(cacheIO) { try { f.writeText(text) } catch (_: Exception) {} }
     }
 
     fun deleteCache() {
-        try { cacheFile.delete() } catch (_: Exception) {}
-        ArtifactBook.forgetAll(id)
+        val f = cacheFile
+        AppScope.launch(cacheIO) { try { f.delete() } catch (_: Exception) {} }
+        ArtifactBook.forgetAll(cacheID)
         bots = emptyList(); chatCache.clear(); profileRows = emptyList()
     }
 
@@ -625,6 +646,7 @@ class Machine(saved: SavedMachine) {
      * up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
      */
     suspend fun fileData(path: String, profile: String): ByteArray {
+        val epoch = sessionEpoch
         val key = "$profile|$path"
         fileCache.get(key)?.let { return it }
         val u = "${url.trimEnd('/')}/api/fs/read-data-url".toHttpUrlOrNull()!!.newBuilder()
@@ -641,6 +663,7 @@ class Machine(saved: SavedMachine) {
         val comma = dataUrl.indexOf(',')
         val bytes = try { if (comma < 0) null else Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT) } catch (_: Exception) { null }
             ?: throw RpcError(-1, "The machine sent an unreadable file.")
+        check(epoch == sessionEpoch && isSignedIn) { "Session changed" }
         fileCache.put(key, bytes)
         return bytes
     }
@@ -706,6 +729,7 @@ class Machine(saved: SavedMachine) {
     }
 
     companion object {
+        private val cacheIO = Dispatchers.IO.limitedParallelism(1)
         fun bytesFromDataURL(s: String?): ByteArray? {
             if (s == null) return null
             val comma = s.indexOf(',')

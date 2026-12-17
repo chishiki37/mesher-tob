@@ -34,6 +34,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -210,19 +215,64 @@ fun CapabilitiesScreen() {
         }
     }
 
-    /** Adds the skill to every bot on the machine that doesn't have it yet. */
-    fun install(s: HubSkill, m: Machine) = scope.launch {
+    var choosing by remember(machine) { mutableStateOf<HubSkill?>(null) }
+    val currentMachine by rememberUpdatedState(machine)
+    fun install(s: HubSkill, m: Machine, targets: Set<String>) = scope.launch {
+        if (installing[s.id] == true) return@launch
         installing[s.id] = true
+        error = null
         val failed = mutableListOf<String>()
-        for (bot in m.bots) {
-            if (installedByBot[bot.name]?.contains(s.name) == true) continue
-            try {
-                m.installSkill(s.identifier ?: s.name, bot)
-                installedByBot = installedByBot + (bot.name to (installedByBot[bot.name].orEmpty() + s.name))
-            } catch (_: Exception) { failed += bot.displayName }
+        try {
+            for (bot in m.bots) {
+                if (currentMachine !== m || !m.isConnected) return@launch
+                if (bot.name !in targets || installedByBot[bot.name]?.contains(s.name) == true) continue
+                try {
+                    m.installSkill(s.identifier ?: s.name, bot)
+                    if (currentMachine !== m) return@launch
+                    installedByBot = installedByBot + (bot.name to (installedByBot[bot.name].orEmpty() + s.name))
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { failed += bot.displayName }
+            }
+            if (failed.isEmpty()) Haptics.success() else error = "Couldn't add " + s.name + " to " + failed.joinToString(", ")
+        } finally {
+            installing.remove(s.id)
         }
-        if (failed.isEmpty()) Haptics.success() else error = "Couldn't add ${s.name} to ${failed.joinToString(", ")}."
-        installing.remove(s.id)
+    }
+
+    choosing?.let { skill ->
+        val m = machine ?: return@let
+        val eligible = m.bots.map { it.name }.filter { installedByBot[it]?.contains(skill.name) != true }.toSet()
+        var selected by remember(skill, m) { mutableStateOf(emptySet<String>()) }
+        val targets = selected.intersect(eligible)
+        AlertDialog(
+            onDismissRequest = { choosing = null },
+            title = { Text("Choose bots") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(skill.name + " · " + m.label)
+                    TextButton(onClick = { selected = if (targets == eligible) emptySet() else eligible }) {
+                        Text(if (targets == eligible) "Clear selection" else "Select all available")
+                    }
+                    for (bot in m.bots) {
+                        val available = bot.name in eligible
+                        Row(Modifier.fillMaxWidth().clickable(enabled = available) {
+                            selected = if (bot.name in selected) selected - bot.name else selected + bot.name
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = bot.name in targets, enabled = available, onCheckedChange = null)
+                            Text(bot.displayName + " (" + bot.name + ")" + if (available) "" else " · Already added",
+                                modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { choosing = null }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(enabled = targets.isNotEmpty() && m.isConnected, onClick = {
+                    choosing = null
+                    install(skill, m, targets)
+                }) { Text("Add (" + targets.size + ")") }
+            }
+        )
     }
 
     val categories = apps.map { it.category }.filter { it.isNotEmpty() }.distinct().sorted()
@@ -333,11 +383,11 @@ fun CapabilitiesScreen() {
                             when {
                                 isInstalled(s) -> SmallPill("Added", filled = false) {}
                                 installing[s.id] == true -> Spinner(18.dp)
-                                else -> SmallPill("Add", filled = true) { install(s, m) }
+                                else -> SmallPill("Add", filled = true) { choosing = s }
                             }
                         })
                 }
-                item { Note("Skills are added to every bot on ${m.label}. To remove one from a single bot, open that bot's Skills.") }
+                item { Note("Choose which bots receive each skill on ${m.label}. To remove one from a single bot, open that bot's Skills.") }
             }
             item { Spacer(Modifier.height(40.dp)) }
         }

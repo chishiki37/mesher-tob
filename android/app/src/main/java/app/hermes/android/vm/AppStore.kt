@@ -42,6 +42,10 @@ object AppStore {
     }
 
     private fun wire(m: Machine) {
+        m.onSignOut = { machine ->
+            if (chat?.machine === machine) { chat?.browser?.close(); chat = null }
+            if (group?.machine === machine) { group?.close(); group = null }
+        }
         m.onEvent = { machine, event -> route(event, machine) }
         m.onServerRequest = { machine, req -> route(req, machine) }
         m.onConnected = { machine ->
@@ -81,7 +85,6 @@ object AppStore {
 
     fun remove(m: Machine) {
         m.signOut()
-        m.deleteCache()
         if (chat?.machine === m) chat = null
         if (group?.machine === m) { group?.close(); group = null }
         machines = machines.filter { it !== m }
@@ -98,7 +101,7 @@ object AppStore {
     // Opening chats
 
     fun openBotChat(bot: Bot, sessionID: String? = null, side: Boolean = false) {
-        val m = machine(bot.machineID) ?: return
+        val m = machine(bot.machineID)?.takeIf { it.isSignedIn } ?: return
         chat?.let { c ->
             if (c.bot.id == bot.id && c.isSideChat == side && c.requestedSessionID == sessionID) {
                 if (!c.isStreaming) AppScope.launch { c.attach() }
@@ -111,7 +114,7 @@ object AppStore {
     }
 
     fun openGroup(machineID: String, roomID: String, name: String) {
-        val m = machine(machineID) ?: return
+        val m = machine(machineID)?.takeIf { it.isSignedIn } ?: return
         if (group?.roomID == roomID) return
         group?.close()
         val g = GroupChat(m, roomID, name)

@@ -52,6 +52,41 @@ class MobileChecks(unittest.TestCase):
         self.assertEqual(set(re.findall(r"MARKETING_VERSION = ([\d.]+);", project)),
                          {re.search(r'versionName = "([^"]+)"', gradle).group(1)})
 
+    def test_sign_out_cache_boundary(self):
+        for machine, chat, listing in [
+            (ios / "ViewModels/Machine.swift", ios / "ViewModels/BotChat.swift", ios / "Views/ChatsView.swift"),
+            (android / "vm/Machine.kt", android / "vm/BotChat.kt", android / "ui/ChatsScreen.kt"),
+        ]:
+            source = machine.read_text()
+            logout = source.split(" signOut() {", 1)[1].split("\n    }", 1)[0]
+            self.assertLess(logout.index("deleteCache()"), logout.index("cacheID ="))
+            self.assertIn("fileCache.", logout)
+            self.assertRegex(source, r"if .?isSignedIn.*restoreCache.*else.*deleteCache")
+            self.assertRegex(source, r"ArtifactBook.forgetAll\((machineID: )?cacheID\)")
+            self.assertIn("machine.cacheID", chat.read_text())
+            self.assertRegex(listing.read_text(), r"machines.filter.*isSignedIn.*flatMap.*cachedChats")
+
+    def test_lock_gate(self):
+        swift = (ios / "App/HermesApp.swift").read_text()
+        kotlin = (android / "MainActivity.kt").read_text()
+        self.assertIn("if enabled && !unlocked", swift)
+        self.assertIn("await DeviceAuth.authenticate", swift)
+        self.assertRegex(swift, r"(?s)if next == .background.*unlocked = false")
+        self.assertIn("if (AppLock.locked) UnlockScreen() else RootScreen()", kotlin)
+        self.assertRegex(kotlin, r"(?s)override fun onStop\(\).*AppLock.background\(\)")
+        self.assertIn("if (!DeviceAuth.authenticate", (android / "core/DeviceAuth.kt").read_text())
+
+    def test_skill_scope(self):
+        for path, selection, guard, call in [
+            (ios / "Views/CapabilitiesView.swift", "selected.intersection(eligible)", "targets.contains(b.name)", "machine.installSkill("),
+            (android / "ui/CapabilitiesScreen.kt", "selected.intersect(eligible)", "bot.name !in targets", "m.installSkill("),
+        ]:
+            source = path.read_text()
+            self.assertIn(selection, source)
+            self.assertIn("Already added", source)
+            self.assertLess(source.index(guard), source.index(call))
+            self.assertIn("installedByBot", source.split(guard)[1].split(call)[0])
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

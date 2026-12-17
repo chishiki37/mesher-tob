@@ -43,9 +43,13 @@ import app.hermes.android.vm.MachineStatus
 import app.hermes.android.vm.Voice
 import app.hermes.android.vm.modelCatalog
 import kotlinx.coroutines.launch
+import app.hermes.android.core.AppLock
 
 @Composable
 fun SettingsScreen() {
+    val lockScope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (!AppStore.hasMachines) Nav.push("add-machine") { AddMachineScreen() } }
     OverlayScreen("Settings", closeIsBack = false) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -82,6 +86,18 @@ fun SettingsScreen() {
                                 inactiveContainerColor = Theme.surface, inactiveContentColor = Theme.textSecondary)) { Text(label) }
                     }
                 }
+            }
+            FormSection("Privacy") {
+                FormToggle("Lock app", AppLock.enabled, "Require device authentication when opening the app or returning from the background.") { value ->
+                    if (!checking) {
+                        checking = true
+                        lockScope.launch {
+                            failed = !AppLock.configure(value)
+                            checking = false
+                        }
+                    }
+                }
+                if (failed) ErrorText("Check your device lock settings and try again.")
             }
             FormSection("Voice", footer = "Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.") {
                 FormToggle("Read replies aloud", Voice.readAloud) { Voice.readAloud = it }
@@ -155,6 +171,7 @@ fun MachineDetailScreen(machine: Machine) {
     var token by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
 
     val statusText = when (val s = machine.shownStatus) {
@@ -209,7 +226,7 @@ fun MachineDetailScreen(machine: Machine) {
                     FormDivider()
                     FormRow("Reconnect", onClick = { scope.launch { machine.connect() } })
                     FormDivider()
-                    FormRow("Sign out", titleColor = Theme.danger, onClick = { machine.signOut() })
+                    FormRow("Sign out", titleColor = Theme.danger, onClick = { confirmSignOut = true })
                 }
             }
             FormSection {
@@ -218,6 +235,10 @@ fun MachineDetailScreen(machine: Machine) {
             ErrorText(error)
             Spacer(Modifier.height(40.dp))
         }
+    }
+    if (confirmSignOut) {
+        ConfirmDialog("Sign out of this machine?", "This clears local bot details, chat previews and cached artifacts. Files and chats on the machine stay intact.", "Sign out",
+            onConfirm = { confirmSignOut = false; token = ""; machine.signOut() }, onDismiss = { confirmSignOut = false })
     }
     if (confirmRemove) {
         ConfirmDialog("Remove ${machine.label}?", "Its bots and chats disappear from this phone. Nothing is deleted on the machine.", "Remove",
