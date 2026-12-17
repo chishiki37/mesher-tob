@@ -10,6 +10,9 @@ struct SavedMachine: Codable, Identifiable, Hashable {
 
 /// Saved machines (UserDefaults) and each one's sign-in tokens (Keychain).
 enum ServerSettings {
+    static var buildNumber: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+    }
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
     }

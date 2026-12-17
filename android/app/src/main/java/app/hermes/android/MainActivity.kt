@@ -66,6 +66,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         AppStore.foreground = false
+        AppStore.chat?.browser?.close()
         app.hermes.android.vm.Voice.cancelListening()
         app.hermes.android.vm.Voice.stopSpeaking()
         super.onStop()

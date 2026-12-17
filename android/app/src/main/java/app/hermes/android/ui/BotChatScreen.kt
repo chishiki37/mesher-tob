@@ -133,6 +133,11 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
                     DropdownMenuItem({ Text("Start a group") }, { menu = false; Nav.push("new-group") { NewGroupScreen(current) } },
                         leadingIcon = { Icon(Icons.Default.Groups, null) })
                     HorizontalDivider(color = Theme.stroke)
+                    DropdownMenuItem({ Text("Open browser") }, { menu = false; chat?.browser?.open() })
+                    DropdownMenuItem({ Text("Let Hermes control") }, {
+                        menu = false
+                        chat?.browser?.let { it.setControl(!it.enabled) }
+                    }, trailingIcon = { Checkbox(chat?.browser?.enabled == true, null) })
                     DropdownMenuItem({ Text("Read replies aloud") }, { Voice.readAloud = !Voice.readAloud },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, null) },
                         trailingIcon = { Checkbox(Voice.readAloud, { Voice.readAloud = it }) })
@@ -146,15 +151,19 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
 
         // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
         val panelSource = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
-        ArtifactPanel(chat.artifacts, panelSource)
-
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (chat.messages.isEmpty() && !chat.isLoading) {
-                BotEmptyState(current, isSideChat) { chat.draft = it }
-            } else {
-                MessageList(chat)
+        BrowserLinks(chat.browser) {
+            ArtifactPanel(chat.artifacts, panelSource)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (chat.messages.isEmpty() && !chat.isLoading) {
+                    BotEmptyState(current, isSideChat) { chat.draft = it }
+                } else {
+                    MessageList(chat)
+                }
+                if (chat.isLoading) Spinner(24.dp)
             }
-            if (chat.isLoading) Spinner(24.dp)
+        }
+        androidx.compose.runtime.key(chat) {
+            BrowserWindow(chat.browser) { result -> AppScope.launch { chat.sendBrowserResult(result) } }
         }
         BottomStack(chat, current)
     }

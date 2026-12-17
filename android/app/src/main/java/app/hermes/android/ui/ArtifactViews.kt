@@ -166,7 +166,9 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
 @Composable
 fun ArtifactFullScreen(book: ArtifactBook, source: MediaSource) {
     OverlayScreen(book.selected?.name ?: "", onClose = { Nav.pop() }) {
-        ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        ArtifactBrowser {
+            ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -178,7 +180,9 @@ fun ArtifactStandaloneScreen(path: String, source: MediaSource) {
     val dirty = book.selected?.let { book.isDirty(it.path) } ?: false
     BackHandler(enabled = dirty) { confirmDiscard = true }
     OverlayScreen(MediaRefs.name(path), onClose = { if (dirty) confirmDiscard = true else Nav.pop() }) {
-        ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        ArtifactBrowser {
+            ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        }
     }
     if (confirmDiscard) {
         ConfirmDialog("Discard your changes?", null, "Discard", onConfirm = { Nav.pop() }, onDismiss = { confirmDiscard = false })
@@ -419,6 +423,7 @@ private fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> U
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
+    val links = androidx.compose.ui.platform.LocalUriHandler.current
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -433,7 +438,7 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.setGeolocationEnabled(false)
-                webViewClient = SandboxClient
+                webViewClient = SandboxClient(links)
                 webChromeClient = WebChromeClient()
             }
         },
@@ -447,10 +452,14 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
     )
 }
 
-private object SandboxClient : WebViewClient() {
-    /** Links, redirects, meta refresh, form posts, window.open: all blocked (anchors on about:blank stay). */
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-        request.url.scheme?.lowercase() != "about"
+private class SandboxClient(private val links: androidx.compose.ui.platform.UriHandler) : WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val scheme = request.url.scheme?.lowercase()
+        if (request.hasGesture() && request.isForMainFrame && scheme in setOf("https", "http")) {
+            links.openUri(request.url.toString())
+        }
+        return scheme != "about"
+    }
 
     /** Anything that isn't inline (data:, blob:, about:) gets an empty response, under blockNetworkLoads and the CSP. */
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {

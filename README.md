@@ -39,7 +39,7 @@ Bare addresses use HTTPS on port 9120, or port 443 for Tailscale names. Use HTTP
 
 ## Artifacts and browsing
 
-Both apps preview and edit Markdown and sandbox HTML artifacts. The iOS browser can keep logins across launches. Use Settings to clear browsing data. With control enabled, review each proposed action before choosing **Allow once**. Page content may go to your machine and its model providers. Avoid sensitive pages. Other clients may display the browser protocol note.
+Both apps preview and edit Markdown and sandbox HTML artifacts. Both in-app browsers can keep logins across launches. In a bot chat, use the menu to open the browser or enable **Let Hermes control**. Each proposed action and each batch of results requires your approval. Use Settings to clear browsing data. With control enabled, review each proposed action before choosing **Allow once**. Page content may go to your machine and its model providers. Avoid sensitive pages. Other clients may display the browser protocol note.
 
 ## Building
 

@@ -70,7 +70,7 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    LabeledContent("App", value: "Hermes for iOS \(ServerSettings.appVersion)")
+                    LabeledContent("App", value: "Hermes for iOS \(ServerSettings.appVersion) (\(ServerSettings.buildNumber))")
                     Link("Hermes Agent by Nous Research", destination: URL(string: "https://github.com/NousResearch/hermes-agent")!)
                     Link("Bot Mode guide", destination: URL(string: "https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/bot-mode.md")!)
                 }

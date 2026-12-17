@@ -86,8 +86,9 @@ fun SettingsScreen() {
             FormSection("Voice", footer = "Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.") {
                 FormToggle("Read replies aloud", Voice.readAloud) { Voice.readAloud = it }
             }
+            ClearBrowserData()
             FormSection("About") {
-                FormRow("App", "Hermes for Android ${app.hermes.android.BuildConfig.VERSION_NAME}")
+                FormRow("App", "Hermes for Android ${app.hermes.android.BuildConfig.VERSION_NAME} (${app.hermes.android.BuildConfig.VERSION_CODE})")
                 FormDivider()
                 FormRow("Hermes Agent by Nous Research", chevron = true, onClick = { openUrl("https://github.com/NousResearch/hermes-agent") })
                 FormDivider()

@@ -68,6 +68,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     /** The chat's working folder on the machine (relative file paths in tool calls start here). */
     var workspaceDir by mutableStateOf<String?>(null)
     /** Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone. */
+    val browser = ChatBrowser()
     val artifacts = ArtifactBook()
 
     var draft by mutableStateOf("")
@@ -104,7 +105,21 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
 
     /** Subscribe to the chat (`session.resume`), then paint the full stored transcript. Safe to repeat. */
+    private var attaching = false
+    private var attachPending = false
+
     suspend fun attach() {
+        if (attaching) { attachPending = true; return }
+        attaching = true
+        try {
+            do {
+                attachPending = false
+                attachOnce()
+            } while (attachPending)
+        } finally { attaching = false }
+    }
+
+    private suspend fun attachOnce() {
         val gw = gateway ?: return
         if (gw.state != GatewayClient.State.Ready) return
         val target = machine?.bot(bot.name) ?: bot
@@ -282,6 +297,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             }
             return
         }
+        browser.stop()
         bannerError = null
         Haptics.tap()
 
@@ -320,8 +336,11 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 params["submission_id"] = newId()
                 if (attached.isNotEmpty()) params["attachments"] = attached
             }
+            val addProtocol = browser.enabled && !browser.protocolSent
+            if (addProtocol) params["text"] = params["text"].toString() + app.hermes.android.model.BrowserProtocol.NOTE
             if (fromQueue) params["queued"] = true
             val res = gw.request("prompt.submit", params)
+            if (addProtocol && browser.enabled) browser.protocolSent = true
             res["execution_generation"].dbl?.let { generation = it.toInt() }
             submittingQueued = null
             queuedBubblesAdded = false
@@ -330,7 +349,29 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
     }
 
+    suspend fun sendBrowserResult(text: String) {
+        val gw = gateway ?: return
+        val sid = runtimeID ?: return
+        if (AppStore.chat !== this || !browser.enabled || isStreaming || queuedMessages.isNotEmpty() ||
+            gw.state != GatewayClient.State.Ready || text.length > 16000) {
+            bannerError = "Browser results were not sent. Check this chat and connection."
+            return
+        }
+        messages = messages + ChatMessage(role = Role.ASSISTANT, text = "", isStreaming = true)
+        isStreaming = true
+        val params = hashMapOf<String, Any?>("session_id" to sid, "text" to text,
+            "profile" to bot.name, "display_kind" to "hidden")
+        if (canonical) params["submission_id"] = newId()
+        try {
+            val result = gw.request("prompt.submit", params)
+            result["execution_generation"].dbl?.let { generation = it.toInt() }
+        } catch (e: Exception) {
+            fail(e.message ?: "Could not send browser results.")
+        }
+    }
+
     suspend fun stop() {
+        browser.stop()
         val sid = runtimeID ?: return
         val gw = gateway ?: return
         Haptics.soft()
@@ -525,7 +566,12 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                     else if (p["status"].str == "interrupted" && x.text.isEmpty() && x.tools.isEmpty()) x = x.copy(errorText = "Stopped.")
                     x.copy(tools = x.tools.map { it.copy(done = true) }, isStreaming = false)
                 }
+                val reply = messages.lastOrNull { it.role == Role.ASSISTANT }?.text.orEmpty()
                 finishTurn()
+                if (AppStore.chat === this && queuedMessages.isEmpty() && p["status"].str != "interrupted" &&
+                    p["error"].str.isNullOrEmpty() && p["response_reused"].bool != true) {
+                    browser.offer(reply)
+                }
                 Haptics.success()
                 speakReplyIfNeeded()
                 AppScope.launch {

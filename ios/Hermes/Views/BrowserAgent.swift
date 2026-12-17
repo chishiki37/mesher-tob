@@ -54,18 +54,26 @@ enum BrowserProtocol {
         guard let re = try? NSRegularExpression(pattern: "```" + fence + "[ \\t]*\\n([\\s\\S]*?)```"),
               let m = re.matches(in: reply, range: NSRange(reply.startIndex..., in: reply)).last,
               let r = Range(m.range(at: 1), in: reply) else { return nil }
+        guard NSMaxRange(m.range) <= reply.utf16.count,
+              let whole = Range(m.range, in: reply),
+              reply[whole.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply[r].utf8.count <= 32768 else { return nil }
         let list = parse(String(reply[r]))
-        return list.isEmpty ? nil : list
+        return list.isEmpty || list.count > maxActionsPerBlock ? nil : list
     }
 
     static func parse(_ json: String) -> [BrowserAction] {
         guard let data = json.data(using: .utf8), let any = try? JSONSerialization.jsonObject(with: data) else { return [] }
         let raw: [Any]
         if let d = any as? [String: Any] { raw = (d["actions"] as? [Any]) ?? [d] } else { raw = (any as? [Any]) ?? [] }
-        return raw.compactMap { item in
+        let supported: Set<String> = ["open_url", "get_page", "click", "type", "select_option",
+            "set_date", "check", "uncheck", "press_key", "scroll", "wait_for", "submit", "back", "forward", "wait"]
+        let actions: [BrowserAction] = raw.compactMap { item in
             guard let d = item as? [String: Any], let name = (d["action"] as? String)?.lowercased() else { return nil }
+            guard supported.contains(name) else { return nil }
             return BrowserAction(name: name, args: d)
         }
+        return actions.count == raw.count ? actions : []
     }
 
     /// One line for the chat log and the action strip.
@@ -106,8 +114,8 @@ enum BrowserProtocol {
     static func resultText(_ results: [[String: Any]], url: URL?, title: String) -> String {
         let payload: [String: Any] = ["results": results, "page": ["url": pageAddress(url), "title": title]]
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])) ?? Data()
-        var json = String(decoding: data, as: UTF8.self)
-        if json.count > 16_000 { json = String(json.prefix(16_000)) + " …(truncated)" }
+        let json = String(decoding: data, as: UTF8.self)
+        if json.count > 16_000 { return resultPrefix + "\n" + #"{"error":"Result too large. Request fewer elements."}"# }
         return resultPrefix + "\n" + json
     }
 }
@@ -125,6 +133,15 @@ final class BrowserAgent {
     var enabled = false {
         didSet { if !enabled { userTookOver() } }
     }
+    private(set) var pendingResults: String?
+    func sendReviewedResults() {
+        guard enabled, showing, let results = pendingResults else { return }
+        pendingResults = nil
+        running = false
+        strip = nil
+        onResult?(results)
+    }
+
     private(set) var pendingApproval: String?
     @ObservationIgnored private var decision: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var approvedPage: URL?
@@ -144,7 +161,9 @@ final class BrowserAgent {
         let host = approvedPage?.host() ?? "New tab"
         return await withCheckedContinuation { reply in
             decision = reply
-            pendingApproval = host + " • " + BrowserProtocol.describe(action)
+            let details = (try? JSONSerialization.data(withJSONObject: action.args, options: [.sortedKeys]))
+                .map { String(decoding: $0, as: UTF8.self) } ?? action.name
+            pendingApproval = host + " • " + details
         }
     }
 
@@ -198,6 +217,7 @@ final class BrowserAgent {
     }
 
     private func stopRun() {
+        pendingResults = nil
         let pending = decision
         decision = nil
         pendingApproval = nil
@@ -231,11 +251,9 @@ final class BrowserAgent {
                 self.used += 1
             }
             if Task.isCancelled { return }
-            self.running = false
             self.run = nil
-            self.onResult?(BrowserProtocol.resultText(results, url: self.model.webView.url, title: self.model.webView.title ?? ""))
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled && !self.running { self.strip = nil }
+            self.strip = nil
+            self.pendingResults = BrowserProtocol.resultText(results, url: self.model.webView.url, title: self.model.webView.title ?? "")
         }
     }
 }
@@ -246,6 +264,10 @@ extension BrowserModel {
     /// Runs one action in the page. The page runtime (BrowserScripts.core) runs in the app's own content world
     /// (the page can't see or tamper with it); it never reads cookies, storage or password / card / one-time-code values.
     func perform(_ a: BrowserAction) async -> [String: Any] {
+        if !["open_url", "open", "back", "forward", "wait"].contains(a.name),
+           webView.url?.scheme?.lowercased() != "https" {
+            return ["ok": false, "error": "Open an HTTPS page first."]
+        }
         switch a.name {
         case "open_url", "open":
             guard let raw = a.string("url"), let url = BrowserLogic.url(for: raw), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil else {
@@ -314,7 +336,7 @@ extension BrowserModel {
 private enum BrowserScripts {
     static let core = #"""
 // Hermes in-app browser agent. Function body: called with name (action) and args (object); returns a JSON string.
-// Runs in the app's own content world. Never reads cookies, storage, or password / card / one-time-code values.
+// Shared DOM actions. Never access cookies or storage. Omit recognized sensitive input values.
 const S = window.__hbState || (window.__hbState = { ids: new WeakMap(), els: new Map(), next: 1, last: null });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -691,8 +713,8 @@ const keyInit = (key) => {
 };
 const typeInto = async (el, text, opts = {}) => {
   const f = focusable(el);
-  if (isSecret(f) && typeOf(f) === 'password' || lower(f.getAttribute('autocomplete')).includes('password'))
-    return { ok: false, error: 'Refused: password field. Ask the user to type it in the browser themselves.' };
+  if (isSecret(f))
+    return { ok: false, error: 'Sensitive field. The user must complete this in the browser.' };
   if (f.disabled || f.readOnly) return { ok: false, error: 'Field is ' + (f.disabled ? 'disabled' : 'read-only') + (f.readOnly ? '; if it is a date or picker, use set_date or select_option' : '') + '.' };
   f.scrollIntoView({ block: 'center' });
   try { f.focus({ preventScroll: true }); } catch (e) {}

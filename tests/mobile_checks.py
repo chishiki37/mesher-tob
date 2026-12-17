@@ -36,6 +36,22 @@ class MobileChecks(unittest.TestCase):
         info = plistlib.loads((ios / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleShortVersionString"], "$(MARKETING_VERSION)")
 
+    def test_shared_browser_runtime(self):
+        swift = (ios / "Views/BrowserAgent.swift").read_text()
+        js = swift.split('static let core = #"""\n')[1].split('"""#')[0]
+        self.assertEqual(js, (app / "assets/browser.js").read_text())
+        self.assertIn("if (isSecret(f))", js)
+        self.assertNotIn("addJavascriptInterface", (android / "ui/ChatBrowser.kt").read_text())
+
+    def test_build_numbers(self):
+        import re
+        project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
+        gradle = Path("android/app/build.gradle.kts").read_text()
+        versions = set(re.findall(r"CURRENT_PROJECT_VERSION = (\d+);", project))
+        self.assertEqual(versions, {re.search(r"versionCode = .*\?: (\d+)", gradle).group(1)})
+        self.assertEqual(set(re.findall(r"MARKETING_VERSION = ([\d.]+);", project)),
+                         {re.search(r'versionName = "([^"]+)"', gradle).group(1)})
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

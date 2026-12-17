@@ -94,6 +94,8 @@ struct BotChatView: View {
                     Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
                     Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
                     Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
+                    Toggle("Let Hermes control", isOn: Binding(get: { chat?.browser.enabled ?? false },
+                                                               set: { chat?.browser.enabled = $0 }))
                     Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
                     Divider()
                     Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }

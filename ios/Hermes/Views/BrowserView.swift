@@ -133,10 +133,20 @@ struct BrowserView: View {
             }
             .overlay(alignment: .bottom) { actionStrip }
             if let agent {
-                if let step = agent.pendingApproval {
+                if let results = agent.pendingResults {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(step).font(.headline)
-                        Text("This step may change the site and send page content to Hermes.").font(.caption)
+                        Text("Review data before sharing").font(.headline)
+                        ScrollView { Text(results).font(.caption.monospaced()) }.frame(maxHeight: 150)
+                        HStack {
+                            Button("Discard", role: .cancel) { agent.userTookOver() }
+                            Spacer()
+                            Button("Send to Hermes") { agent.sendReviewedResults() }.buttonStyle(.borderedProminent)
+                        }
+                    }.padding()
+                } else if let step = agent.pendingApproval {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView { Text(step).font(.caption.monospaced()) }.frame(maxHeight: 110)
+                        Text("This step may change the site. Review the results before sending.").font(.caption)
                         HStack {
                             Button("Stop", role: .cancel) { agent.decide(false) }
                             Spacer()
