@@ -55,6 +55,11 @@ struct RootView: View {
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await store.wakeAll() } }
+                if phase == .background {
+                    Voice.shared.cancelListening()
+                    Voice.shared.stopSpeaking()
+                    store.chat?.browser.enabled = false
+                }
             }
     }
 
@@ -112,16 +117,19 @@ struct RootView: View {
         reopen(top)
     }
 
-    @ViewBuilder
+    /// Chat screens open web links in the in-app browser.
     private func destination(_ route: ChatRoute) -> some View {
-        switch route {
-        case .bot(let bot):
-            BotChatView(bot: bot)
-        case .side(let bot, let sid, let title):
-            BotChatView(bot: bot, sideSessionID: sid, isSideChat: true, initialTitle: title)
-        case .group(let mid, let rid, let name):
-            GroupChatView(machineID: mid, roomID: rid, name: name)
+        Group {
+            switch route {
+            case .bot(let bot):
+                BotChatView(bot: bot)
+            case .side(let bot, let sid, let title):
+                BotChatView(bot: bot, sideSessionID: sid, isSideChat: true, initialTitle: title)
+            case .group(let mid, let rid, let name):
+                GroupChatView(machineID: mid, roomID: rid, name: name)
+            }
         }
+        .inAppBrowser()
     }
 
     private func pathChanged(_ old: [ChatRoute], _ new: [ChatRoute], visible: Bool) {

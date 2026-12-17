@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
     @State private var voice = Voice.shared
+    @State private var confirmClearBrowser = false
+    @State private var browserCleared = false
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
@@ -55,8 +57,20 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
 
+                Section("Browser") {
+                    Button(browserCleared ? "Browsing data cleared" : "Clear browsing data", role: .destructive) { confirmClearBrowser = true }
+                        .disabled(browserCleared)
+                    Text("Links from chats and artifacts open in the in-app browser. Its cookies and logins stay on this phone until you clear them.")
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                .confirmationDialog("Clear browsing data?", isPresented: $confirmClearBrowser, titleVisibility: .visible) {
+                    Button("Clear cookies, logins and site data", role: .destructive) {
+                        Task { await BrowserStore.clear(); browserCleared = true }
+                    }
+                }
+
                 Section("About") {
-                    LabeledContent("App", value: "Hermes for iOS 1.1")
+                    LabeledContent("App", value: "Hermes for iOS \(ServerSettings.appVersion)")
                     Link("Hermes Agent by Nous Research", destination: URL(string: "https://github.com/NousResearch/hermes-agent")!)
                     Link("Bot Mode guide", destination: URL(string: "https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/bot-mode.md")!)
                 }
@@ -79,6 +93,7 @@ struct SettingsView: View {
 struct AddMachineSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var allowHTTP = false
     @State private var urlText = ""
     @State private var label = ""
     @State private var token = ""
@@ -91,7 +106,7 @@ struct AddMachineSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("http://192.168.1.20:9120", text: $urlText)
+                    TextField("https://machine.tailnet.ts.net", text: $urlText)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Name (e.g. Mac Studio, VPS)", text: $label)
                     if useToken { SecureField("Access token", text: $token) }
@@ -99,7 +114,7 @@ struct AddMachineSheet: View {
                     Text("Webapp address")
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Turn on web access on that computer or server first, then enter the address it gives you.")
+                        Text("Use HTTPS or Tailscale. Bare addresses use HTTPS. For an unencrypted LAN server, enter its full http:// address and port.")
                         Button { showGuide = true } label: {
                             Label("How do I get the address and sign-in?", systemImage: "questionmark.circle")
                                 .font(.footnote.weight(.semibold))
@@ -112,6 +127,9 @@ struct AddMachineSheet: View {
                     }
                 }
                 Section {
+                    if ServerSettings.normalize(urlText)?.scheme == "http" {
+                        Toggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", isOn: $allowHTTP)
+                    }
                     Button { Task { await add() } } label: {
                         HStack {
                             Text(useToken ? "Connect" : "Sign in").fontWeight(.semibold)
@@ -119,7 +137,7 @@ struct AddMachineSheet: View {
                             if busy { ProgressView() } else { Image(systemName: useToken ? "key" : "arrow.up.forward.app") }
                         }
                     }
-                    .disabled(busy || urlText.isEmpty || (useToken && token.isEmpty))
+                    .disabled((ServerSettings.normalize(urlText)?.scheme == "http" && !allowHTTP) || busy || urlText.isEmpty || (useToken && token.isEmpty))
                 } footer: {
                     if !useToken { Text("A browser sheet opens: sign in with your Nous account, or the username and password set with `hermes dashboard password`.") }
                 }
@@ -128,6 +146,7 @@ struct AddMachineSheet: View {
             .listRowBackground(Theme.surface)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
+            .onChange(of: urlText) { allowHTTP = false }
             .navigationTitle("Add a machine")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
@@ -139,6 +158,7 @@ struct AddMachineSheet: View {
 
     private func add() async {
         guard let url = ServerSettings.normalize(urlText) else { error = "That doesn't look like a valid address."; return }
+        guard url.scheme != "http" || allowHTTP else { return }
         busy = true; error = nil
         defer { busy = false }
         do {
@@ -163,6 +183,7 @@ private struct MachineDetailView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var confirmRemove = false
+    @State private var acceptHTTP = false
 
     var body: some View {
         Form {
@@ -191,6 +212,9 @@ private struct MachineDetailView: View {
                     Text("Logins, cards and addresses your bots can fill without the model seeing them. Opens with \(DeviceAuth.biometryName).")
                 }
             }
+            if !ServerSettings.permits(machine.saved) {
+                Toggle("Allow unencrypted HTTP to this machine. Others on the network could read my token and control it.", isOn: $acceptHTTP)
+            }
             Section {
                 Button {
                     Task {
@@ -209,6 +233,7 @@ private struct MachineDetailView: View {
                     Button("Sign out", role: .destructive) { machine.signOut() }
                 }
             }
+            .disabled(!ServerSettings.permits(machine.saved) && !acceptHTTP)
             Section {
                 Button("Remove this machine", role: .destructive) { confirmRemove = true }
             }
@@ -282,7 +307,7 @@ struct SetupGuideView: View {
     private var desktop: some View {
         VStack(alignment: .leading, spacing: 16) {
             step(1, "Turn on web access", "In Hermes Desktop on that computer: **Settings → Gateways → Web access → Start**. Sign in to your Nous account under **Providers** first. The first start can take a few minutes.")
-            step(2, "Pick how your phone reaches it", "**This network**: Hermes shows an address like `http://192.168.1.20:9120`. Your phone must be on the same Wi-Fi, and it isn't encrypted.\n\n**My own URL**: an https address you run, such as Tailscale Serve or a tunnel, pointing at `http://127.0.0.1:9120`. Works anywhere and is encrypted.")
+            step(2, "Pick how your phone reaches it", "**This network**: Hermes shows an address like `https://machine.tailnet.ts.net`. Your phone must be on the same Wi-Fi, and it isn't encrypted.\n\n**My own URL**: an https address you run, such as Tailscale Serve or a tunnel, pointing at `http://127.0.0.1:9120`. Works anywhere and is encrypted.")
             step(3, "Sign in from here", "Enter the address on the previous screen and tap **Sign in**. Use your **Nous account**: the one Hermes Desktop uses.")
         }
     }

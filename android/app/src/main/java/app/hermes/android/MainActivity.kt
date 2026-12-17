@@ -53,6 +53,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppStore.foreground = true
         AppContext.activity = this
         NativeSignIn.onAppResumed()
         if (wasPaused) AppScope.launch { AppStore.wakeAll() }
@@ -61,6 +62,13 @@ class MainActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         wasPaused = true
+    }
+
+    override fun onStop() {
+        AppStore.foreground = false
+        app.hermes.android.vm.Voice.cancelListening()
+        app.hermes.android.vm.Voice.stopSpeaking()
+        super.onStop()
     }
 
     override fun onDestroy() {

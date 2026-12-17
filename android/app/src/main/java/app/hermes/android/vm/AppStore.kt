@@ -24,6 +24,7 @@ object AppStore {
     var group by mutableStateOf<GroupChat?>(null)
     var appearance by mutableStateOf("system")   // "system" | "light" | "dark"
 
+    var foreground = true
     private var started = false
 
     fun start() {

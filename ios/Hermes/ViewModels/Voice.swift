@@ -16,7 +16,9 @@ final class Voice: NSObject {
     var isSpeaking = false
     var transcript = ""
     var conversationMode = false
-    var readAloud = false
+    var readAloud = UserDefaults.standard.bool(forKey: "readAloud") {
+        didSet { UserDefaults.standard.set(readAloud, forKey: "readAloud") }
+    }
     var error: String?
 
     @ObservationIgnored private let engine = AVAudioEngine()
@@ -46,10 +48,14 @@ final class Voice: NSObject {
 
     /// Starts dictation. `partial` streams text; `finished` fires after a pause
     /// (auto-stop) or when `stopListening()` is called.
+    private var listenGeneration = 0
+
     func startListening(autoStopAfterPause: Bool, partial: @escaping (String) -> Void, finished: @escaping (String) -> Void) async {
         guard !isListening else { return }
         stopSpeaking()
-        guard await requestPermissions() else { return }
+        listenGeneration += 1
+        let attempt = listenGeneration
+        guard await requestPermissions(), attempt == listenGeneration else { return }
         guard let recognizer, recognizer.isAvailable else { error = "Speech recognition isn't available right now."; return }
 
         do {
@@ -77,14 +83,13 @@ final class Voice: NSObject {
 
             task = recognizer.recognitionTask(with: req) { [weak self] result, err in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, attempt == self.listenGeneration, self.isListening else { return }
+                    if err != nil { self.cancelListening(); return }
                     if let result {
                         self.transcript = result.bestTranscription.formattedString
                         partial(self.transcript)
                         if autoStopAfterPause { self.armSilenceTimer() }
                         if result.isFinal { self.finishListening() }
-                    } else if err != nil {
-                        self.finishListening()
                     }
                 }
             }
@@ -96,10 +101,18 @@ final class Voice: NSObject {
 
     func stopListening() { finishListening() }
 
+    func cancelListening() {
+        listenGeneration += 1
+        conversationMode = false
+        onFinished = nil
+        finishListening()
+    }
+
     private func armSilenceTimer() {
         silenceTimer?.invalidate()
+        let attempt = listenGeneration
         silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.finishListening() }
+            Task { @MainActor in if self?.listenGeneration == attempt { self?.finishListening() } }
         }
     }
 

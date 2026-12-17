@@ -3,7 +3,7 @@ package app.hermes.android.ui
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Computer
 import android.content.Intent
-import android.graphics.BitmapFactory
+import app.hermes.android.core.decodeSampled
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -394,9 +394,8 @@ private fun SmallPill(title: String, filled: Boolean, onClick: () -> Unit) {
     }
 }
 
-private val logoCache = HashMap<String, ImageBitmap?>()
+private val logoCache = LinkedHashMap<String, ImageBitmap?>(64, 0.75f, true)
 
-/** The app's logo from the catalog (PNG/JPEG); its first letter when there's none or it won't decode. */
 @Composable
 private fun AppLogo(app: ConnectorApp) {
     var img by remember(app.logoUrl) { mutableStateOf(app.logoUrl?.let { logoCache[it] }) }
@@ -406,11 +405,12 @@ private fun AppLogo(app: ConnectorApp) {
         val bmp = withContext(Dispatchers.IO) {
             try {
                 Http.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    r.body?.bytes()?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                    r.body?.bytes()?.let { decodeSampled(it, 192)?.asImageBitmap() }
                 }
             } catch (_: Exception) { null }
         }
         logoCache[url] = bmp
+        if (logoCache.size > 64) logoCache.remove(logoCache.keys.first())
         img = bmp
     }
     Box(Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(Color.White).border(1.dp, Theme.stroke, RoundedCornerShape(11.dp)),

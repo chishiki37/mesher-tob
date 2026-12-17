@@ -1,6 +1,5 @@
 package app.hermes.android.ui
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
@@ -275,7 +274,7 @@ private fun QueuedList(chat: BotChat) {
 @Composable
 private fun AttachmentChip(a: PendingAttachment, onRemove: () -> Unit) {
     val thumb = remember(a.id) {
-        if (a.isImage) BitmapFactory.decodeByteArray(a.data, 0, a.data.size)?.asImageBitmap() else null
+        if (a.isImage) app.hermes.android.core.decodeSampled(a.data, 512)?.asImageBitmap() else null
     }
     val ctx = LocalContext.current
     Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised.copy(alpha = 0.6f)).padding(6.dp),

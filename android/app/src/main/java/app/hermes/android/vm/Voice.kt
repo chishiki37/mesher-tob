@@ -34,6 +34,7 @@ object Voice {
         set(v) { _readAloud.value = v; ServerSettings.readAloud = v }
     var error by mutableStateOf<String?>(null)
 
+    private var listenGeneration = 0
     private var recognizer: SpeechRecognizer? = null
     private var onFinished: ((String) -> Unit)? = null
     private var tts: TextToSpeech? = null
@@ -43,11 +44,13 @@ object Voice {
 
     suspend fun startListening(autoStopAfterPause: Boolean, partial: (String) -> Unit, finished: (String) -> Unit) {
         if (isListening) return
+        val attempt = ++listenGeneration
         stopSpeaking()
         if (!PermissionBroker.request(Manifest.permission.RECORD_AUDIO)) {
             error = "Allow the microphone for Hermes in Android Settings."
             return
         }
+        if (attempt != listenGeneration) return
         if (!SpeechRecognizer.isRecognitionAvailable(AppContext.app)) {
             error = "Speech recognition isn't available on this phone."
             return
@@ -63,14 +66,21 @@ object Voice {
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onError(code: Int) { finishListening() }
+            override fun onError(code: Int) {
+                if (recognizer !== r) return
+                cancelListening()
+                error = "Speech recognition stopped. Check your draft before sending."
+            }
             override fun onPartialResults(b: Bundle?) {
+                if (recognizer !== r) return
                 val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
                 transcript = t
                 partial(t)
             }
             override fun onResults(b: Bundle?) {
-                b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { transcript = it; partial(it) }
+                if (recognizer !== r) return
+                transcript = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (transcript.isNotBlank()) partial(transcript)
                 finishListening()
             }
         })
@@ -88,6 +98,17 @@ object Voice {
         r.startListening(intent)
     }
 
+    fun cancelListening() {
+        ++listenGeneration
+        conversationMode = false
+        isListening = false
+        onFinished = null
+        val previous = recognizer
+        recognizer = null
+        previous?.cancel()
+        previous?.destroy()
+    }
+
     fun stopListening() {
         recognizer?.stopListening()
         finishListening()
@@ -96,8 +117,9 @@ object Voice {
     private fun finishListening() {
         if (!isListening) return
         isListening = false
-        recognizer?.destroy()
+        val previous = recognizer
         recognizer = null
+        previous?.destroy()
         val done = onFinished
         onFinished = null
         done?.invoke(transcript.trim())
@@ -144,6 +166,7 @@ object Voice {
     }
 
     fun stopSpeaking() {
+        pendingSpeech = null
         tts?.stop()
         isSpeaking = false
         onSpokenDone = null

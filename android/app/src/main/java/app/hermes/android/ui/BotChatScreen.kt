@@ -82,9 +82,10 @@ import kotlin.math.sin
 @Composable
 fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initialTitle: String?) {
     LaunchedEffect(bot.id, sideSessionID, isSideChat) { AppStore.openBotChat(bot, sideSessionID, isSideChat) }
-    DisposableEffect(Unit) {
+    DisposableEffect(bot.id, sideSessionID, isSideChat) {
         onDispose {
-            if (Voice.conversationMode) { Voice.conversationMode = false; Voice.stopListening(); Voice.stopSpeaking() }
+            Voice.cancelListening()
+            Voice.stopSpeaking()
         }
     }
     val chat = AppStore.chat?.takeIf { it.bot.id == bot.id && it.isSideChat == isSideChat && it.requestedSessionID == sideSessionID }
@@ -142,6 +143,10 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
         }
 
         if (chat == null) { Spacer(Modifier.weight(1f)); return@Column }
+
+        // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
+        val panelSource = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
+        ArtifactPanel(chat.artifacts, panelSource)
 
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             if (chat.messages.isEmpty() && !chat.isLoading) {
@@ -253,8 +258,9 @@ private fun MessageList(chat: BotChat) {
         }
     }
 
-    val media = remember(chat) { chat.machine?.let { MediaSource(it, chat.bot.name) } }
-    CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn) {
+    val media = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
+    CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn,
+        LocalArtifactBook provides chat.artifacts) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

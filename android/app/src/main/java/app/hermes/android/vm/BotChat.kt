@@ -6,7 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.hermes.android.core.AppScope
 import app.hermes.android.core.Haptics
-import app.hermes.android.core.Log
 import app.hermes.android.core.arr
 import app.hermes.android.core.bool
 import app.hermes.android.core.dbl
@@ -24,9 +23,11 @@ import app.hermes.android.model.SecureRequest
 import app.hermes.android.model.ToolActivity
 import app.hermes.android.net.GatewayClient
 import app.hermes.android.net.RpcError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.lang.ref.WeakReference
 
 /** One bot's canonical "Bot Chat" (one per bot, titled "Bot Chat"), or an ordinary side chat. */
@@ -64,6 +65,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     var pendingClarify by mutableStateOf<PendingClarify?>(null)
     var secureRequest by mutableStateOf<SecureRequest?>(null)
     var modelLabel by mutableStateOf(bot.model ?: "Default model")
+    /** The chat's working folder on the machine (relative file paths in tool calls start here). */
+    var workspaceDir by mutableStateOf<String?>(null)
+    /** Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone. */
+    val artifacts = ArtifactBook()
 
     var draft by mutableStateOf("")
     var attachments by mutableStateOf<List<PendingAttachment>>(emptyList())
@@ -112,12 +117,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             val wasStreaming = isStreaming
             val snap = gw.request("session.resume", params)
             adopt(snap, keepMessages = true)
-            Log.chat("attach ${bot.name} resume=$resumeID runtime=$runtimeID stored=$storedID running=$isStreaming")
             if (!wasStreaming || !isStreaming) reloadTranscript()
             ensureLivePlaceholder()
             drainQueueIfIdle()   // the reply may have ended while we were disconnected
         } catch (e: Exception) {
-            Log.chat("attach ${bot.name} FAILED: ${e.message}")
             bannerError = e.message
         } finally {
             isLoading = false
@@ -133,25 +136,32 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     }
 
     /** Re-read the stored transcript (full trace, compacted history included). */
+    private var transcriptRevision = 0
+
     suspend fun reloadTranscript() {
         val m = machine ?: return
         val sid = transcriptID ?: return
+        val revision = ++transcriptRevision
         try {
             val (rows, earlier) = m.transcript(sid, bot)
+            if (sid != transcriptID || revision != transcriptRevision) return
             val fresh = ChatMessage.fromTranscript(rows)
-            Log.chat("transcript $sid: ${rows.size} rows -> ${fresh.size} messages")
-            if (fresh.isNotEmpty() && (fresh.size >= messages.count { !it.isStreaming } || !isStreaming)) {
+            if (fresh.size < messages.count { !it.isStreaming }) return
+            if (fresh.isNotEmpty()) {
                 val live = if (isStreaming) messages.lastOrNull()?.takeIf { it.isStreaming } else null
                 messages = fresh + listOfNotNull(live)
+                syncArtifacts(live = false)
             }
             earlierCursor = earlier
         } catch (e: Exception) {
-            Log.chat("transcript $sid FAILED: ${e.message}")
             val gw = gateway ?: return
             val rid = runtimeID ?: storedID ?: return
             val params = HashMap<String, Any?>(mapOf("session_id" to rid, "profile" to bot.name, "source" to "gui"))
             if (!canonical) params["inline_images"] = false
-            try { adopt(gw.request("session.resume", params)) } catch (_: Exception) {}
+            try {
+                val snapshot = gw.request("session.resume", params)
+                if (sid == transcriptID && revision == transcriptRevision) adopt(snapshot, keepMessages = messages.isNotEmpty())
+            } catch (_: Exception) {}
         }
     }
 
@@ -163,8 +173,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         loadingEarlier = true
         try {
             val (rows, earlier) = m.transcript(sid, bot, before = cursor)
-            messages = ChatMessage.fromTranscript(rows) + messages
+            val older = ChatMessage.fromTranscript(rows)
+            messages = older + messages
             earlierCursor = earlier
+            syncArtifacts(older.flatMap { it.tools }, live = false, older = true)
         } catch (_: Exception) {
         } finally { loadingEarlier = false }
     }
@@ -198,13 +210,33 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         return rid
     }
 
+    /**
+     * Feeds finished file-tool calls to the artifact panel. Live calls whose content the args don't carry
+     * (V4A patches) are read from the machine right away, so that version is kept.
+     */
+    private fun syncArtifacts(tools: List<ToolActivity>? = null, live: Boolean, older: Boolean = false) {
+        val m = machine
+        val key = transcriptID ?: runtimeID
+        if (m != null && key != null) artifacts.bind(m.id, key)
+        val fetch = artifacts.ingest(tools ?: messages.flatMap { it.tools }, workspaceDir, live, older)
+        if (!live || fetch.isEmpty() || m == null) return
+        val profile = bot.name
+        AppScope.launch {
+            for (path in fetch) {
+                val f = try { m.readText(path, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
+                if (!f.binary) artifacts.recordRead(path, f.text, f.truncated)
+            }
+        }
+    }
+
     private fun adopt(snap: JsonElement, keepMessages: Boolean = false) {
         runtimeID = snap["session_id"].str ?: runtimeID
         storedID = snap["stored_session_id"].str ?: snap["info"]["stored_session_id"].str ?: storedID
         snap["execution_generation"].dbl?.let { generation = it.toInt() }
         snap["info"]["model"].str?.takeIf { it.isNotEmpty() }?.let { modelLabel = it }
+        snap["info"]["cwd"].str?.takeIf { it.isNotEmpty() }?.let { workspaceDir = it }
         if (isSideChat) (snap["info"]["title"].str ?: snap["title"].str)?.takeIf { it.isNotEmpty() }?.let { title = it }
-        if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it) }
+        if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it); syncArtifacts(live = false) }
         // The snapshot is authoritative: a reply that ended while we were disconnected
         // (missed message.complete) must not leave the chat stuck "streaming".
         (snap["running"].bool ?: snap["status"].str?.let { it == "running" })?.let { isStreaming = it }
@@ -289,7 +321,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 if (attached.isNotEmpty()) params["attachments"] = attached
             }
             if (fromQueue) params["queued"] = true
-            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical queued=$fromQueue")
             val res = gw.request("prompt.submit", params)
             res["execution_generation"].dbl?.let { generation = it.toInt() }
             submittingQueued = null
@@ -404,9 +435,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     fun handle(event: GatewayClient.Event) {
         event.generation?.let { g -> generation = maxOf(generation ?: g, g) }
-        if (event.type != "message.delta" && event.type != "reasoning.delta") {
-            Log.chat("event ${event.type} sid=${event.sessionID} turn=${event.payload["turn_id"].str} msgs=${messages.size}")
-        }
         val p = event.payload
         when (event.type) {
             "message.start" -> {
@@ -454,7 +482,9 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 val now = System.currentTimeMillis()
                 mutateLast { m ->
                     m.copy(thinkingDuration = m.thinkingDuration ?: m.thinkingStartedAt?.let { now - it },
-                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false))
+                        // `args` is the full call (the gateway sends it since the desktop shows it while the tool runs).
+                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false,
+                            args = (p["args"] as? JsonObject)?.toString() ?: ""))
                 }
                 statusLine = "Using ${friendlyToolName(name)}…"
             }
@@ -464,10 +494,14 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 mutateLast { m ->
                     val i = m.tools.indexOfLast { it.id == tid || (!it.done && it.name == pname) }
                     if (i < 0) m else m.copy(tools = m.tools.mapIndexed { idx, t ->
-                        if (idx != i) t else t.copy(done = true, preview = if (t.preview.isEmpty()) p["summary"].str ?: "" else t.preview)
+                        if (idx != i) t else t.copy(done = true, preview = if (t.preview.isEmpty()) p["summary"].str ?: "" else t.preview,
+                            // The result says whether a write failed (artifacts skip failed calls).
+                            result = p["result"]?.let { r -> r.str ?: r.toString() } ?: t.result,
+                            args = t.args.ifEmpty { (p["args"] as? JsonObject)?.toString() ?: "" })
                     })
                 }
                 statusLine = null
+                syncArtifacts(live = true)
             }
             "status.update" -> {
                 val kind = p["kind"].str ?: ""
@@ -556,7 +590,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val req = secureRequest ?: return
         secureRequest = null
         gateway?.respond(req.rpcID, mapOf("value" to (value ?: "")))
-        Log.chat("answered a masked prompt (${if (value.isNullOrEmpty()) "declined" else "sent"})")
     }
 
     suspend fun answerApproval(choice: String) {
@@ -593,8 +626,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     suspend fun toggleConversation() {
         if (Voice.conversationMode) {
-            Voice.conversationMode = false
-            Voice.stopListening()
+            Voice.cancelListening()
             Voice.stopSpeaking()
             return
         }

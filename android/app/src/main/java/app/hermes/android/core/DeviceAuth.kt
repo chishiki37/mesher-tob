@@ -27,7 +27,7 @@ object DeviceAuth {
 
     suspend fun authenticate(title: String, subtitle: String? = null): Boolean {
         val activity = AppContext.activity as? FragmentActivity ?: return false
-        if (noLockSet()) return true
+        if (noLockSet()) return false
         val can = BiometricManager.from(activity).canAuthenticate(AUTHENTICATORS)
         if (can != BiometricManager.BIOMETRIC_SUCCESS && can != BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
             return false

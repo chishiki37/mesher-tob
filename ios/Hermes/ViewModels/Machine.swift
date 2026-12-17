@@ -63,7 +63,7 @@ final class Machine: Identifiable {
         id = saved.id
         label = saved.label
         url = saved.url
-        tokens = ServerSettings.tokens(for: saved.id)
+        tokens = ServerSettings.permits(saved) ? ServerSettings.tokens(for: saved.id) : nil
         if tokens != nil { status = .connecting; shownStatus = .connecting }
         restoreCache()
 
@@ -78,7 +78,7 @@ final class Machine: Identifiable {
         }
         gateway.onState = { [weak self] state in
             guard let self, case .closed(let reason) = state, self.status == .connected else { return }
-            if reason == "auth" { Task { await self.connect() } } else { self.scheduleReconnect() }
+            if reason == "auth" && !self.connecting { Task { await self.connect() } } else { self.scheduleReconnect() }
         }
     }
 
@@ -97,25 +97,64 @@ final class Machine: Identifiable {
         try await adopt(AuthTokens(accessToken: token))
     }
 
+    @ObservationIgnored private var connecting = false
+    @ObservationIgnored private var sessionEpoch = 0
+    @ObservationIgnored private var refreshTask: Task<AuthTokens?, Never>?
+
+    private func invalidateSession() {
+        sessionEpoch += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+    }
+
+    private func renewed(_ old: AuthTokens, epoch: Int) async -> AuthTokens? {
+        guard sessionEpoch == epoch, let current = tokens else { return nil }
+        if current != old { return current }
+        guard old.refreshToken != nil else { return nil }
+        if let refreshTask { return await refreshTask.value }
+        let task = Task<AuthTokens?, Never> { [self] in
+            defer { if sessionEpoch == epoch { refreshTask = nil } }
+            guard let fresh = try? await NativeSignIn.refresh(baseURL: url, tokens: old),
+                  sessionEpoch == epoch, tokens == old else { return nil }
+            tokens = fresh
+            ServerSettings.setTokens(fresh, for: id)
+            return fresh
+        }
+        refreshTask = task
+        return await task.value
+    }
+
     private func adopt(_ t: AuthTokens) async throws {
+        invalidateSession()
+        let epoch = sessionEpoch
+        connecting = true
+        defer { if epoch == sessionEpoch { connecting = false } }
         tokens = t
         status = .connecting
         do {
             try await gateway.connect(baseURL: url, accessToken: t.accessToken)
         } catch {
+            guard epoch == sessionEpoch else { throw CancellationError() }
             status = .failed(error.localizedDescription)
             throw error
         }
+        guard epoch == sessionEpoch else { throw CancellationError() }
         ServerSettings.setTokens(t, for: id)
+        ServerSettings.rememberConsent(saved)
         status = .connected
         reconnectDelay = 2
         await refresh()
+        guard epoch == sessionEpoch, gateway.state == .ready else { throw CancellationError() }
         startPolling()
         onConnected?(self)
     }
 
     func signOut() {
-        reconnectTask?.cancel(); reconnectTask = nil
+        invalidateSession()
+        connecting = false
+        status = .signedOut
         pollTask?.cancel(); pollTask = nil
         gateway.disconnect(reason: "signed out")
         ServerSettings.setTokens(nil, for: id)
@@ -127,29 +166,39 @@ final class Machine: Identifiable {
     // MARK: Connection
 
     func connect() async {
+        guard !connecting else { return }
         guard var t = tokens else { status = .signedOut; return }
+        let epoch = sessionEpoch
+        connecting = true
+        defer { if epoch == sessionEpoch { connecting = false } }
+        reconnectTask?.cancel()
+        reconnectTask = nil
         status = .connecting
-        if t.isExpiringSoon, let r = try? await NativeSignIn.refresh(baseURL: url, tokens: t) {
-            t = r; tokens = r; ServerSettings.setTokens(r, for: id)
-        }
+        if t.isExpiringSoon { t = await renewed(t, epoch: epoch) ?? t }
+        guard epoch == sessionEpoch else { return }
         do {
-            try await gateway.connect(baseURL: url, accessToken: t.accessToken)
-        } catch let e as GatewayClient.RPCError where e.isAuth {
-            guard t.refreshToken != nil, let r = try? await NativeSignIn.refresh(baseURL: url, tokens: t) else {
-                status = .failed("Sign-in expired. Sign in to \(label) again.")
-                return
+            do {
+                try await gateway.connect(baseURL: url, accessToken: t.accessToken)
+            } catch let e as GatewayClient.RPCError where e.isAuth {
+                let next = await renewed(t, epoch: epoch)
+                guard epoch == sessionEpoch else { return }
+                guard let next else {
+                    status = .failed("Sign-in expired. Sign in to \(label) again.")
+                    return
+                }
+                try await gateway.connect(baseURL: url, accessToken: next.accessToken)
             }
-            t = r; tokens = r; ServerSettings.setTokens(r, for: id)
-            do { try await gateway.connect(baseURL: url, accessToken: r.accessToken) }
-            catch { status = .failed(error.localizedDescription); scheduleReconnect(); return }
         } catch {
+            guard epoch == sessionEpoch else { return }
             status = .failed(error.localizedDescription)
             scheduleReconnect()
             return
         }
+        guard epoch == sessionEpoch else { return }
         status = .connected
         reconnectDelay = 2
         await refresh()
+        guard epoch == sessionEpoch, gateway.state == .ready else { return }
         startPolling()
         onConnected?(self)
     }
@@ -163,7 +212,7 @@ final class Machine: Identifiable {
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
             self.reconnectTask = nil
-            await self.connect()
+            if self.connecting { self.scheduleReconnect() } else { await self.connect() }
         }
     }
 
@@ -307,7 +356,6 @@ final class Machine: Identifiable {
             }
             for await (name, rows) in group {
                 guard let rows else {
-                    Log.chat("chat list for \(name) failed; keeping \(chatCache[name]?.count ?? 0) cached")
                     continue
                 }
                 // Merge, never shrink: chats the server didn't return this time (past its page,
@@ -340,7 +388,6 @@ final class Machine: Identifiable {
         if let cursor { q.append(.init(name: "before_cursor", value: cursor)) }
         comps.queryItems = q
         let (data, code) = try await http(URLRequest(url: comps.url!))
-        Log.rpc("GET /api/sessions/\(sessionID)/messages → \(code), \(data.count) bytes")
         guard (200..<300).contains(code) else { throw httpError(data, code) }
         let j = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
         let more = j["pagination"]?["has_more"]?.bool ?? false
@@ -361,6 +408,7 @@ final class Machine: Identifiable {
     func forgetChat(_ item: ChatListItem) {
         chatCache[item.bot.name]?.removeAll { $0.sessionID == item.sessionID }
         saveCache()
+        ArtifactBook.forget(machineID: id, key: item.sessionID)
     }
 
     // MARK: On-device cache (bots + chat list), kept until the machine is removed
@@ -389,12 +437,17 @@ final class Machine: Identifiable {
     private func saveCache() {
         let chats = chatCache.mapValues { $0.map { CachedChat(id: $0.sessionID, title: $0.title, preview: $0.preview, date: $0.date) } }
         guard let data = try? JSONEncoder().encode(CacheFile(profiles: profileRows, chats: chats)) else { return }
-        try? data.write(to: cacheURL, options: .atomic)
+        var destination = cacheURL
+        try? data.write(to: destination, options: [.atomic, .completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? destination.setResourceValues(values)
     }
 
     /// Called when the machine is removed from the app.
     func deleteCache() {
         try? FileManager.default.removeItem(at: cacheURL)
+        ArtifactBook.forgetAll(machineID: id)
         bots = []; chatCache = [:]; profileRows = []
     }
 
@@ -542,6 +595,48 @@ final class Machine: Identifiable {
         guard (200..<300).contains(code) else { throw httpError(data, code) }
     }
 
+    // MARK: Text files (markdown artifacts), via the same Webapp file API
+
+    struct TextFile {
+        let text: String
+        let path: String
+        /// Only the first 512 KB came back: saving it would cut the file, so editing is off.
+        let truncated: Bool
+        let binary: Bool
+    }
+
+    /// `GET /api/fs/read-text`: always fresh (no cache), so an artifact shows what's on disk now.
+    func readText(path: String, profile: String) async throws -> TextFile {
+        var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-text"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "path", value: path), .init(name: "profile", value: profile)]
+        guard let u = comps.url else { throw GatewayClient.RPCError(code: -1, message: "Bad file path") }
+        let (data, code) = try await http(URLRequest(url: u))
+        guard (200..<300).contains(code) else {
+            if code == 404 { throw GatewayClient.RPCError(code: code, message: "The file isn't on the machine any more.") }
+            if code == 413 { throw GatewayClient.RPCError(code: code, message: "The file is too big to open on the phone.") }
+            throw httpError(data, code)
+        }
+        let j = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
+        return TextFile(text: j["text"]?.string ?? "", path: j["path"]?.string ?? path,
+                        truncated: j["truncated"]?.bool == true, binary: j["binary"]?.bool == true)
+    }
+
+    /// `POST /api/fs/write-text`: replaces the file atomically (the Webapp's spot editor).
+    func writeText(path: String, text: String, profile: String) async throws {
+        var comps = URLComponents(url: url.appendingPathComponent("api/fs/write-text"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "profile", value: profile)]
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["path": path, "content": text])
+        let (data, code) = try await http(req)
+        guard (200..<300).contains(code) else {
+            if code == 413 { throw GatewayClient.RPCError(code: code, message: "That's too much text to save (8 MB max).") }
+            throw httpError(data, code)
+        }
+        fileCache.removeObject(forKey: "\(profile)|\(path)" as NSString)
+    }
+
     private func memoryPath(_ file: String, _ bot: Bot) -> String {
         (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/memories/" + file
     }
@@ -570,10 +665,23 @@ final class Machine: Identifiable {
     }
 
     func http(_ request: URLRequest) async throws -> (Data, Int) {
-        var req = request
-        if let t = tokens?.accessToken { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        let epoch = sessionEpoch
+        guard var credential = tokens else { throw URLError(.userAuthenticationRequired) }
+        if credential.isExpiringSoon {
+            credential = await renewed(credential, epoch: epoch) ?? credential
+        }
+        func send(_ token: AuthTokens) async throws -> (Data, Int) {
+            guard epoch == sessionEpoch else { throw CancellationError() }
+            var req = request
+            req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard epoch == sessionEpoch else { throw CancellationError() }
+            return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        let result = try await send(credential)
+        guard result.1 == 401, let fresh = await renewed(credential, epoch: epoch),
+              ["GET", "HEAD"].contains(request.httpMethod ?? "GET") else { return result }
+        return try await send(fresh)
     }
 
     func httpError(_ data: Data, _ code: Int) -> Error {

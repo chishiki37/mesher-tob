@@ -87,7 +87,7 @@ fun SettingsScreen() {
                 FormToggle("Read replies aloud", Voice.readAloud) { Voice.readAloud = it }
             }
             FormSection("About") {
-                FormRow("App", "Hermes for Android 1.0")
+                FormRow("App", "Hermes for Android ${app.hermes.android.BuildConfig.VERSION_NAME}")
                 FormDivider()
                 FormRow("Hermes Agent by Nous Research", chevron = true, onClick = { openUrl("https://github.com/NousResearch/hermes-agent") })
                 FormDivider()
@@ -112,10 +112,13 @@ fun AddMachineScreen() {
     OverlayScreen("Add a machine", closeIsBack = false) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("WEBAPP ADDRESS", color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Field(urlText, { urlText = it }, "http://192.168.1.20:9120", keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri)
+            Field(urlText, { urlText = it }, "https://machine.tailnet.ts.net", keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri)
+            val insecure = ServerSettings.normalize(urlText)?.startsWith("http://") == true
+            var allowHTTP by remember(urlText) { mutableStateOf(false) }
+            if (insecure) FormToggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", allowHTTP) { allowHTTP = it }
             Field(label, { label = it }, "Name (e.g. Mac Studio, VPS)")
             if (useToken) Field(token, { token = it }, "Access token", secure = true)
-            Text("Turn on web access on that computer or server first, then enter the address it gives you.",
+            Text("Use HTTPS or Tailscale. Bare addresses use HTTPS. For an unencrypted LAN server, enter its full http:// address and port.",
                 color = Theme.textTertiary, fontSize = 12.sp)
             Text("How do I get the address and sign-in?", color = Theme.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { Nav.push("setup-guide") { SetupGuideScreen() } }.padding(vertical = 4.dp))
@@ -123,7 +126,7 @@ fun AddMachineScreen() {
                 modifier = Modifier.clickable { useToken = !useToken }.padding(vertical = 4.dp))
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Pill(if (useToken) "Connect" else "Sign in", enabled = !busy && urlText.isNotEmpty() && (!useToken || token.isNotEmpty())) {
+                Pill(if (useToken) "Connect" else "Sign in", enabled = (!insecure || allowHTTP) && !busy && urlText.isNotEmpty() && (!useToken || token.isNotEmpty())) {
                     val url = ServerSettings.normalize(urlText) ?: run { error = "That doesn't look like a valid address."; return@Pill }
                     scope.launch {
                         busy = true; error = null
@@ -183,7 +186,11 @@ fun MachineDetailScreen(machine: Machine) {
             if (machine.isSignedIn) FormSection(footer = "Logins, cards and addresses each bot can fill. Opens with your fingerprint, face or PIN.") {
                 FormRow("Vault", icon = Icons.Default.Lock, chevron = true, onClick = { Nav.push("vault-${machine.id}") { VaultGateScreen(machine) } })
             }
-            FormSection {
+            var acceptHTTP by remember(machine.url) { mutableStateOf(false) }
+            if (!ServerSettings.permits(machine.saved)) {
+                FormToggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", acceptHTTP) { acceptHTTP = it }
+            }
+            if (acceptHTTP || ServerSettings.permits(machine.saved)) FormSection {
                 FormRow(if (machine.isSignedIn) "Sign in again" else "Sign in", onClick = {
                     scope.launch {
                         busy = true
