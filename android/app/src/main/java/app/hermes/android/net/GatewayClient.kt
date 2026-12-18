@@ -59,7 +59,7 @@ class GatewayClient {
         data class Closed(val reason: String) : State()
     }
 
-    class Event(val type: String, val sessionID: String?, val payload: JsonElement, val generation: Int?)
+    class Event(val type: String, val sessionID: String?, val payload: JsonElement, val generation: Int?, val profile: String?)
     class ServerRequest(val id: JsonElement, val method: String, val params: JsonElement)
 
     var state: State by mutableStateOf(State.Idle)
@@ -246,7 +246,7 @@ class GatewayClient {
                 readyWaiter?.complete(Unit)
                 readyWaiter = null
             }
-            onEvent?.invoke(Event(type, params["session_id"].str, payload, gen?.toInt()))
+            onEvent?.invoke(Event(type, params["session_id"].str, payload, gen?.toInt(), params["profile"].str ?: payload["profile"].str))
             return
         }
 

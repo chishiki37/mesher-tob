@@ -94,6 +94,7 @@ struct ArtifactPanel: View {
             }
             .background(Theme.surface)
             .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: art.path) { await pollPlan(source) }
             .fullScreenCover(isPresented: $fullScreen) {
                 NavigationStack {
                     ArtifactPane(book: book, source: source, fullScreen: true, onFullScreen: nil,
@@ -104,11 +105,32 @@ struct ArtifactPanel: View {
         }
     }
 
+    /// A selected plan file is re-read every few seconds while it's live (every 30 s otherwise), so the
+    /// checklist, spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
+    private func pollPlan(_ source: MediaSource) async {
+        let account = source.machine.cacheID
+        while !Task.isCancelled && account == source.machine.cacheID {
+            guard let art = book.selected, art.kind == .markdown else { return }
+            let plan = art.latestContent.flatMap(PlanParser.parse)
+            if art.latestContent != nil && plan == nil { return }   // an ordinary markdown file
+            try? await Task.sleep(for: .seconds(plan?.isLive == false ? 30 : 6))
+            if Task.isCancelled { return }
+            guard book.selected?.path == art.path, !book.isDirty(art.path), !book.editing.contains(art.path) else { continue }
+            if source.machine.isConnected, account == source.machine.cacheID,
+               let f = try? await source.readText(art.path), !f.binary, !Task.isCancelled,
+               account == source.machine.cacheID, book.selected?.latestContent == art.latestContent {
+                book.recordRead(art.path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
     private func collapsedBar(_ art: Artifact) -> some View {
         Button { Haptics.tap(); withAnimation(.snappy) { book.setExpanded(true) } } label: {
             HStack(spacing: 10) {
-                Image(systemName: art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                Text(art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                let plan = art.latestContent.flatMap(PlanParser.parse)
+                Image(systemName: plan != nil ? "checklist" : art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                Text(plan?.title ?? art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                if let plan { PlanBarSummary(plan: plan) }
                 if book.artifacts.count > 1 {
                     Text("· \(book.artifacts.count) files").font(.caption).foregroundStyle(Theme.textTertiary)
                 }
@@ -165,6 +187,7 @@ struct ArtifactPane: View {
     @State private var confirmDiscard = false
     @State private var discardThenClose = false
     @State private var confirmOverwrite = false
+    @State private var planBusy = false
 
     private var art: Artifact? { book.selected }
 
@@ -302,6 +325,7 @@ struct ArtifactPane: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 150)
+            .disabled(art.latestContent.map(PlanParser.isPlan) == true || book.controlledPlans.contains(art.path))
             if dirty {
                 Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
                     .foregroundStyle(Theme.textSecondary)
@@ -351,6 +375,17 @@ struct ArtifactPane: View {
                 } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("This file is empty.").font(.subheadline).foregroundStyle(Theme.textTertiary).padding(24)
                     Spacer()
+                } else if let plan = PlanParser.parse(text) {
+                    let enabled = idx == nil && !art.truncated && book.controlledPlans.contains(art.path)
+                        && source.machine.isConnected && PlanParser.compatible(text, path: art.path)
+                    ScrollView {
+                        PlanChecklistView(
+                            plan: plan,
+                            onSetState: enabled ? { s in Task { await editPlan(art.path, expected: text, reason: "Set plan \(plan.slug) to \(s.rawValue)") { PlanParser.setState($0, to: s) } } } : nil,
+                            onApprove: enabled && plan.state == .active ? { st in Task { await editPlan(art.path, expected: text, reason: "Approve \(plan.slug) step \(st.id): \(st.title.prefix(80))") { PlanParser.approve($0, step: st.id) } } } : nil,
+                            busy: planBusy)
+                    }
+                    .refreshable { if idx == nil && !book.isDirty(art.path) { await load(art.path) } }
                 } else {
                     ScrollView {
                         MarkdownText(text: text)
@@ -429,8 +464,49 @@ struct ArtifactPane: View {
         }
     }
 
+    /// Pause / resume / stop / approve on a plan: re-read the file, make the one line edit, write it back.
+    private func editPlan(_ path: String, expected: String, reason: String, _ change: (String) -> String?) async {
+        guard !planBusy else { return }
+        planBusy = true
+        defer { planBusy = false }
+        do {
+            let m = source.machine
+            let epoch = m.planEpoch
+            guard m.isConnected, book.controlledPlans.contains(path),
+                  await DeviceAuth.authenticate(reason) else {
+                show("Plan unchanged. Device authentication required.", isError: true)
+                return
+            }
+            guard epoch == m.planEpoch, !Task.isCancelled else { return }
+            let paths = try await m.pinnedPlans(profile: source.profile)
+            guard epoch == m.planEpoch, paths.contains(path) else {
+                book.controlledPlans.remove(path)
+                show("The plan is no longer available for control.", isError: true)
+                return
+            }
+            let f = try await source.readText(path)
+            guard !Task.isCancelled, epoch == m.planEpoch, m.isConnected,
+                  !f.binary, !f.truncated, f.path == path, f.text.utf8.elementsEqual(expected.utf8),
+                  book.selected?.path == path, !book.isDirty(path),
+                  PlanParser.compatible(f.text, path: path),
+                  let next = change(f.text), next != f.text else {
+                show("Plan changed or unavailable. Refresh and review it again.", isError: true)
+                return
+            }
+            try await source.writeText(path, next)
+            guard epoch == m.planEpoch else { return }
+            book.recordRead(path, text: next, truncated: false)
+            Haptics.success()
+        } catch {
+            Haptics.warning()
+            show(error.localizedDescription, isError: true)
+        }
+    }
+
     private func save(force: Bool) async {
         guard let art, let draft = book.drafts[art.path], draft.dirty, !art.truncated, !saving else { return }
+        guard !PlanParser.isPlan(draft.text), !PlanParser.isPlan(draft.base),
+              !book.controlledPlans.contains(art.path) else { return }
         saving = true
         defer { saving = false }
         do {

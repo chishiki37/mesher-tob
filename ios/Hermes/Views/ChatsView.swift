@@ -5,7 +5,7 @@ import SwiftUI
 struct ChatsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
-    @Binding var showSettings: Bool
+    let menu: () -> Void
     @State private var query = ""
     @State private var loading = false
     @State private var showNewChat = false
@@ -90,10 +90,7 @@ struct ChatsView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Settings")
+                MenuToggle(action:menu)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showNewChat = true } label: {
@@ -136,7 +133,7 @@ struct ChatsView: View {
     }
 }
 
-private struct ChatListRow: View {
+struct ChatListRow: View {
     let item: ChatListItem
     let showMachine: Bool
     let machineLabel: String?

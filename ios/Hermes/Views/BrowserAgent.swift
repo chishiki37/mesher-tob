@@ -150,7 +150,7 @@ final class BrowserAgent {
         let reply = decision
         decision = nil
         pendingApproval = nil
-        let valid = allow && enabled && showing && approvedPage == model.webView.url
+        let valid = allow && enabled && showing && approvedRevision == model.pageRevision && approvedPage == model.webView.url
         reply?.resume(returning: valid)
         if !valid { stopRun() }
     }
@@ -158,6 +158,7 @@ final class BrowserAgent {
     private func confirm(_ action: BrowserAction) async -> Bool {
         guard enabled, showing, !Task.isCancelled else { return false }
         approvedPage = model.webView.url
+        approvedRevision = model.pageRevision
         let host = approvedPage?.host() ?? "New tab"
         return await withCheckedContinuation { reply in
             decision = reply
@@ -178,7 +179,13 @@ final class BrowserAgent {
     @ObservationIgnored private var used = 0
     @ObservationIgnored private var run: Task<Void, Never>?
 
-    init(chatID _: String) {}
+    @ObservationIgnored private var approvedRevision = 0
+    init(chatID _: String) {
+        model.onPageChange { [weak self] in
+            guard let self, self.decision != nil || self.pendingResults != nil else { return }
+            self.stopRun()
+        }
+    }
 
     /// You opened a link or a blank browser in this chat.
     func open(_ url: URL?) {
@@ -239,7 +246,7 @@ final class BrowserAgent {
             for a in actions {
                 if Task.isCancelled { return }
                 guard await self.confirm(a), !Task.isCancelled, self.enabled,
-                      self.approvedPage == self.model.webView.url else {
+                      self.approvedRevision == self.model.pageRevision, self.approvedPage == self.model.webView.url else {
                     if !Task.isCancelled { self.stopRun() }
                     return
                 }

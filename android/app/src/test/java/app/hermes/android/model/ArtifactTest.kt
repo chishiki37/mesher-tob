@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArtifactTest {
+    @Test fun separateArtifactOwners() {
+        assertEquals("0e67af4ac16e747e809290964c448abb945593bbc29896ca4ed0a6206e8d74d1", ArtifactLogic.cacheKey("Bót", "thread/a"))
+        assertNotEquals(ArtifactLogic.cacheKey("a", "bc"), ArtifactLogic.cacheKey("ab", "c"))
+        assertNotEquals(ArtifactLogic.cacheKey("a", "b/c"), ArtifactLogic.cacheKey("a", "b_c"))
+    }
+
     @Test fun replayDoesNotDuplicateVersions() {
         val tool = ToolActivity("id", "write_file", "", true,
             args = """{"path":"./sample.MD","content":"one"}""")

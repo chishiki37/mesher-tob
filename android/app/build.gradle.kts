@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+
 val releaseStore = providers.environmentVariable("MESHER_KEYSTORE")
 val releaseVersion = providers.gradleProperty("mesherVersionCode")
 
@@ -15,7 +17,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = releaseVersion.orNull?.toInt() ?: 11
+        versionCode = releaseVersion.orNull?.toInt() ?: 22
         versionName = "1.0"
     }
 
@@ -54,6 +56,9 @@ kotlin {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     testImplementation("junit:junit:4.13.2")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)

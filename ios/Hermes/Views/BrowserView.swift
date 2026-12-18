@@ -84,6 +84,8 @@ final class BrowserModel {
     var canGoForward = false
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
     @ObservationIgnored private let navigator = BrowserNavigator()
+    var pageRevision: Int { navigator.pageRevision }
+    func onPageChange(_ callback: @escaping @MainActor () -> Void) { navigator.changed = callback }
 
     init() {
         let cfg = WKWebViewConfiguration()
@@ -261,7 +263,15 @@ private struct BrowserWebView: UIViewRepresentable {
 }
 
 /// Web pages load in the browser; mailto:, tel:, App Store and other app links go to the system.
+@MainActor
 final class BrowserNavigator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    var pageRevision = 0
+    var changed: (@MainActor () -> Void)?
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageRevision += 1
+        changed?()
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
         if ["http", "https", "about", "data", "blob"].contains(scheme) { return .allow }

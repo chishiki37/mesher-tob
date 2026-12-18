@@ -1,8 +1,13 @@
 import SwiftUI
 import UIKit
+import UserNotifications
+import Network
 
 @main
 struct HermesApp: App {
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushes
+    init() { UNUserNotificationCenter.current().delegate = PushRouter.shared }
+
     /// Applies the appearance to every window, so open sheets (Settings) switch live too;
     /// `.preferredColorScheme` alone doesn't reach a sheet that is already showing.
     private func applyAppearance(_ mode: AppearanceMode) {
@@ -20,7 +25,16 @@ struct HermesApp: App {
             LockGate()
                 .environment(store)
                 .preferredColorScheme(appearance.colorScheme)
-                .task { await store.connectAll() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    store.restoreAfterUnlock()
+                    PushRouter.shared.restore()
+                }
+                .task {
+                    store.restoreAfterUnlock()
+                    PushRouter.shared.store = store
+                    PushRouter.shared.restore()
+                    await store.connectAll()
+                }
                 .onAppear { applyAppearance(appearance) }
                 .onChange(of: appearance) { _, mode in applyAppearance(mode) }
         }
@@ -86,9 +100,7 @@ private struct LockGate: View {
 
 private final class PrivacyCover: UIView {}
 
-/// Two tabs: **Bots** (the default, Bot Mode across every machine) and
-/// **Chats** (every ordinary conversation, newest first). Each tab keeps its
-/// own navigation stack; Settings is on both tabs' top bars.
+/// Each drawer destination retains its own conversation history.
 struct RootView: View {
     enum Tab: Hashable { case bots, chats }
 
@@ -98,17 +110,97 @@ struct RootView: View {
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
     @State private var showSettings = false
+    @State private var drawer = false
+    @State private var device: Machine?
+    @State private var adding = false
+    @State private var hub: HubRequest?
+    private func menu() { withAnimation(.snappy) { drawer = true } }
+    private func choose(_ choice: WorkspaceChoice) {
+        withAnimation(.snappy) { drawer = false }
+        switch choice {
+        case .bots: tab = .bots
+        case .chats: tab = .chats
+        case .settings: showSettings = true
+        case .add: adding = true
+        case .machine(let m): device = m
+        case .attention: notificationInbox = true
+        case .capabilities: showCapabilities = true
+        case .hub(let request): hub = request
+        case .close: break
+        }
+    }
     @State private var showCapabilities = false
+    @State private var router = PushRouter.shared
+    @State private var notificationInbox = false
 
-    var body: some View {
+    private var routedTabs: some View {
         tabs
             .tint(Theme.textPrimary)
-            .toolbarBackground(Theme.background, for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
-            .overlay(alignment: .bottomLeading) { capabilitiesButton }
+            .accessibilityHidden(drawer)
+            .overlay(alignment:.leading) {
+                if drawer {
+                    WorkspaceMenu(active:tab, choose:choose)
+                        .transition(.move(edge:.leading)).zIndex(2)
+                } else if (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty) {
+                    Color.clear.frame(width:16).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:20).onEnded { value in
+                            if value.translation.width > 45 && abs(value.translation.height) < value.translation.width { menu() }
+                        })
+                }
+            }
+            .sheet(isPresented:$adding) { AddMachineSheet() }
+            .sheet(item:$device) { m in
+                NavigationStack {
+                    MachineDetailView(machine:m)
+                        .toolbar { Button("Done") { device = nil } }
+                }
+            }
+            .sheet(item:$hub) { request in
+                PulseHub(request:request) { bot, text in
+                    hub = nil
+                    tab = .bots
+                    botsPath = [.bot(bot)]
+                    store.openBotChat(bot)
+                    if let c = store.chat, c.bot.id == bot.id {
+                        c.draft += (c.draft.isEmpty ? "" : "\n") + text
+                    }
+                }
+                .environment(\.openChatRoute, { route in
+                    hub = nil
+                    if tab == .bots { botsPath = [route] } else { chatsPath = [route] }
+                })
+            }
+            .sheet(isPresented: $notificationInbox) { AttentionInbox() }
+            .task(id: (router.target?.id ?? "") + String(store.machines.count)) {
+                guard UIApplication.shared.isProtectedDataAvailable else { return }
+                guard let target = router.target, let machine = store.machines.first(where: {
+                    $0.isSignedIn && $0.alerts.binding == target.binding
+                }) else { router.target = nil; return }
+                var route = machine.resolveAlert(target.thread)
+                if route == nil && !target.thread.isEmpty && machine.isConnected {
+                    await machine.refreshChats()
+                    route = machine.resolveAlert(target.thread)
+                }
+                guard machine.isSignedIn, machine.alerts.binding == target.binding else { return }
+                guard !Task.isCancelled, router.target?.id == target.id else { return }
+                router.target = nil
+                drawer = false; device = nil; adding = false; hub = nil
+                showSettings = false
+                showCapabilities = false
+                notificationInbox = false
+                if let route {
+                    tab = .chats
+                    chatsPath = [route]
+                } else { notificationInbox = true }
+                Task { await machine.catchUp() }
+            }
+    }
+    var body: some View {
+        routedTabs
+        
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
-            .onAppear { if !store.anySignedIn { showSettings = true } }
+            .onAppear { if UIApplication.shared.isProtectedDataAvailable && !store.anySignedIn { showSettings = true } }
             .onChange(of: store.machines.filter(\.isSignedIn).map(\.id)) { _, ids in
                 func signedOut(_ route: ChatRoute) -> Bool {
                     switch route {
@@ -132,52 +224,27 @@ struct RootView: View {
             }
     }
 
-    /// Grok-style grid+ button, floating level with the tab bar (left of the Bots / Chats pill) on the
-    /// Bots home screen only.
-    @ViewBuilder
-    private var capabilitiesButton: some View {
-        if tab == .bots, botsPath.isEmpty, store.machines.contains(where: \.isShownConnected) {
-            GeometryReader { g in
-                // The floating tab bar's centre sits about 51pt above the screen's bottom edge on
-                // Face ID iPhones; on Home-button phones it sits just above the bottom.
-                let bottomInset = g.safeAreaInsets.bottom
-                let centreFromBottom: CGFloat = bottomInset > 0 ? 51 : 32
-                CapabilitiesButton { showCapabilities = true }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 20)
-                    .padding(.bottom, centreFromBottom - 28)
-                    .ignoresSafeArea(edges: .bottom)
-            }
-            .ignoresSafeArea(.keyboard)
-            .transition(.opacity)
-        }
-    }
-
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            botsTab
-            chatsTab
+    @ViewBuilder private var tabs: some View {
+        switch tab {
+        case .bots: botsTab
+        case .chats: chatsTab
         }
     }
 
     private var botsTab: some View {
         NavigationStack(path: $botsPath) {
-            BotsHomeView(showSettings: $showSettings)
+            BotsHomeView(showSettings:$showSettings, menu:menu, capabilities:{ showCapabilities = true }, openSpace:{ hub = $0 })
                 .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in botsPath.append(route) })
-        .tabItem { Label("Bots", systemImage: "person.2.fill") }
-        .tag(Tab.bots)
     }
 
     private var chatsTab: some View {
         NavigationStack(path: $chatsPath) {
-            ChatsView(showSettings: $showSettings)
+            ChatsView(menu:menu)
                 .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in chatsPath.append(route) })
-        .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right.fill") }
-        .tag(Tab.chats)
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).

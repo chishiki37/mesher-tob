@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.net.Uri
+import android.net.Network
+import android.net.ConnectivityManager
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -35,10 +37,35 @@ class MainActivity : FragmentActivity() {
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         PermissionBroker.onResult(granted)
     }
-    private var wasPaused = false
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            AppScope.launch {
+                if (AppStore.foreground && AppContext.activity === this@MainActivity) {
+                    AppStore.machines.filter { it.isSignedIn }.forEach { m -> launch { m.networkChanged() } }
+                }
+            }
+        }
+    }
+
+    private fun handleTap(intent: Intent) {
+        if (intent.action != "app.hermes.android.ATTENTION") return
+        val id = intent.getStringExtra("event") ?: return
+        val binding = intent.getStringExtra("binding") ?: return
+        // External intents cannot choose an arbitrary machine or session.
+        val m = AppStore.machines.firstOrNull { it.isSignedIn && it.alerts.binding == binding } ?: return
+        AppStore.alertTarget = m.alerts.history.firstOrNull { it.id == id }
+        if (AppStore.alertTarget == null) AppStore.openAttention = true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleTap(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleTap(intent)
+        getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networks)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -66,12 +93,7 @@ class MainActivity : FragmentActivity() {
         AppStore.foreground = true
         AppContext.activity = this
         NativeSignIn.onAppResumed()
-        if (wasPaused) AppScope.launch { AppStore.wakeAll() }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        wasPaused = true
+        AppScope.launch { AppStore.wakeAll() }
     }
 
     override fun onStop() {
@@ -85,6 +107,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         if (AppContext.activity === this) AppContext.activity = null
+        getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networks)
         super.onDestroy()
     }
 }

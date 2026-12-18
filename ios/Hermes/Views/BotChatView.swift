@@ -11,6 +11,7 @@ struct BotChatView: View {
     var initialTitle: String? = nil
 
     @FocusState private var composerFocused: Bool
+    @State private var pulseRequest: HubRequest?
     @State private var showRoutines = false
     @State private var showEditor = false
     @State private var showSideChats = false
@@ -91,6 +92,7 @@ struct BotChatView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button { pulseRequest = HubRequest(.threads, bot:bot) } label: { Label("Follow-ups",systemImage:"rectangle.stack") }
                     Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
                     Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
                     Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
@@ -116,12 +118,15 @@ struct BotChatView: View {
                 chat?.answerSecure(value)
             }
         }
+        .sheet(item:$pulseRequest) { request in
+            if let chat, let machine = chat.machine { PulseView(chat:chat,m:machine,request:request) }
+        }
         .sheet(isPresented: $showRoutines) { RoutinesView(bot: currentBot) }
         .sheet(isPresented: $showEditor) { BotEditorView(bot: currentBot) }
         .sheet(isPresented: $showSideChats) { SideChatsSheet(bot: currentBot) }
         .sheet(isPresented: $showNewGroup) { NewGroupSheet(preselected: currentBot) }
         .sheet(isPresented: $showModels) {
-            if let chat { ModelPickerSheet(bot: currentBot) { label in chat.modelLabel = label } }
+            if let chat { ModelPickerSheet(bot: currentBot, chat: chat) }
         }
         .onAppear { store.openBotChat(bot, sessionID: sideSessionID, side: isSideChat) }
         .onDisappear {
@@ -150,22 +155,12 @@ struct BotChatView: View {
                 BannerView(text: err, actionTitle: "OK") { voice.error = nil }
                     .padding(.horizontal, -12)
             }
-            if let a = chat.pendingApproval {
-                Group {
-                    if a.isPaymentFill {
-                        PaymentConfirmCard(approval: a) { choice in Task { await chat.answerApproval(choice) } }
-                    } else {
-                        ApprovalCard(approval: a) { choice in Task { await chat.answerApproval(choice) } }
-                    }
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            if let m = chat.machine, let item = chat.attentionItem {
+                AttentionCard(machine: m, item: item).id(item.id)
+                if let error = m.attentionError { Text(error).foregroundStyle(Theme.danger) }
             }
             if let ask = chat.browser.ask {
                 BrowserAskCard(ask: ask, onAllow: { chat.browser.allow() }, onDismiss: { chat.browser.dismissAsk() })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if let c = chat.pendingClarify {
-                ClarifyCard(clarify: c) { answers in Task { await chat.answerClarify(answers) } }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let status = chat.statusLine {
@@ -185,8 +180,7 @@ struct BotChatView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: Theme.maxContentWidth)
-        .animation(.snappy, value: chat.pendingApproval)
-        .animation(.snappy, value: chat.pendingClarify)
+        .animation(.snappy, value: chat.attentionItem?.id)
         .animation(.snappy, value: chat.browser.ask)
         .animation(.snappy, value: chat.statusLine)
         .animation(.snappy, value: voice.conversationMode)

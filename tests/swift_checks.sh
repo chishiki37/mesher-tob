@@ -9,6 +9,12 @@ trap 'rm -rf "$tmp"' EXIT
   sed -n '/^struct ToolActivity:/,/^}/p' ios/Hermes/Models/Models.swift
   sed -n '/^struct AuthTokens:/,/^}/p' ios/Hermes/Networking/NativeSignIn.swift
 } > "$tmp/Types.swift"
+{
+  echo 'import Foundation'
+  echo 'import CryptoKit'
+  sed -n '/^func digest(/,/^}/p' ios/Hermes/App/Alerts.swift
+  sed -n '/^struct PulseItem:/,/^@MainActor/{ /^@MainActor/!p; }' ios/Hermes/App/Pulse.swift
+} >> "$tmp/Types.swift"
 cp tests/mobile.swift "$tmp/main.swift"
-swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"
+swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts,Plans}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"
 "$tmp/check"

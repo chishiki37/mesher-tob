@@ -68,6 +68,10 @@ object ServerSettings {
         false
     }
 
+    fun relayKey(binding: String) = secure?.getString("relay." + binding, null)
+    fun saveRelayKey(binding: String, key: String?): Boolean =
+        secure?.edit()?.putString("relay." + binding, key)?.commit() == true
+
     var appearance: String
         get() = prefs.getString("appearance", "system") ?: "system"
         set(v) { prefs.edit().putString("appearance", v).apply() }

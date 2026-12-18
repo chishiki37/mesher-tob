@@ -74,7 +74,7 @@ class Machine(saved: SavedMachine) {
     val id: String = saved.id
     // Existing installs use the machine ID until the account changes.
     private val cacheKeys = AppContext.app.getSharedPreferences("machineCaches", android.content.Context.MODE_PRIVATE)
-    var cacheID = cacheKeys.getString(id, null) ?: id
+    var cacheID by mutableStateOf(cacheKeys.getString(id, null) ?: id)
         private set
     var label by mutableStateOf(saved.label)
     var url by mutableStateOf(saved.url)
@@ -115,6 +115,15 @@ class Machine(saved: SavedMachine) {
 
     val gateway = GatewayClient()
     var bots by mutableStateOf<List<Bot>>(emptyList())
+    private val roster = AppContext.app.getSharedPreferences("roster", android.content.Context.MODE_PRIVATE)
+    var alerts by mutableStateOf(MachineAlerts(cacheID))
+        private set
+    var favorites by mutableStateOf(roster.getStringSet("pins.$cacheID", null).orEmpty().toSet())
+    var hiddenBots by mutableStateOf(roster.getStringSet("hidden.$cacheID", null).orEmpty().toSet())
+    val homeBots get() = bots.filterNot { it.name in hiddenBots }.sortedByDescending { it.name in favorites }
+    fun saveRoster() {
+        roster.edit().putStringSet("pins.$cacheID", favorites).putStringSet("hidden.$cacheID", hiddenBots).apply()
+    }
     var rooms by mutableStateOf<List<Room>>(emptyList())
     /** Last good chat list per bot name, cleared on sign-out. */
     val chatCache = mutableStateMapOf<String, List<ChatListItem>>()
@@ -140,6 +149,7 @@ class Machine(saved: SavedMachine) {
         }
         gateway.onServerRequest = { r -> onServerRequest?.invoke(this, r) }
         gateway.onState = { s ->
+            if (s is GatewayClient.State.Closed) { attention = emptyList(); alerts.disconnected() }
             if (s is GatewayClient.State.Closed && status == MachineStatus.Connected) {
                 if (s.reason == "auth" && !connecting) AppScope.launch { connect() } else scheduleReconnect()
             }
@@ -231,7 +241,11 @@ class Machine(saved: SavedMachine) {
         rooms = emptyList(); avatars.clear(); avatarRequests.clear()
         fileCache.evictAll()
         deleteCache()
+        attention = emptyList(); attentionError = null
+        favorites = emptySet(); hiddenBots = emptySet(); saveRoster()
+        alerts.erase()
         cacheID = newId()
+        alerts = MachineAlerts(cacheID)
         cacheKeys.edit().putString(id, cacheID).apply()
         status = MachineStatus.SignedOut
     }
@@ -294,6 +308,17 @@ class Machine(saved: SavedMachine) {
             reconnectJob = null
             if (connecting) scheduleReconnect() else connect()
         }
+    }
+
+    suspend fun networkChanged() {
+        if (connecting || !isSignedIn) return
+        val epoch = sessionEpoch
+        if (isConnected) {
+            try { gateway.request("ping", emptyMap(), 5000); return }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {}
+        }
+        if (epoch == sessionEpoch) connect()
     }
 
     suspend fun wake() {
@@ -444,7 +469,7 @@ class Machine(saved: SavedMachine) {
     fun forgetChat(item: ChatListItem) {
         chatCache[item.bot.name] = chatCache[item.bot.name].orEmpty().filter { it.sessionID != item.sessionID }
         saveCache()
-        ArtifactBook.forget(cacheID, item.sessionID)
+        ArtifactBook.forget(cacheID, app.hermes.android.model.ArtifactLogic.cacheKey(item.bot.name, item.sessionID))
     }
 
     // On-device cache (bots + chat list), cleared on sign-out
@@ -571,6 +596,22 @@ class Machine(saved: SavedMachine) {
     }
 
     // Skills
+
+    val planEpoch: Int get() = sessionEpoch
+
+    suspend fun pinnedPlans(profile: String): List<String> {
+        val bot = bots.firstOrNull { it.name == profile } ?: return emptyList()
+        val home = bot.path.trimEnd('/')
+        if (!isConnected || !home.startsWith("/") || ".." in home.split('/')) return emptyList()
+        val index = "$home/plans/PINNED"
+        val f = readText(index, profile)
+        if (f.binary || f.truncated || f.path != index) return emptyList()
+        val paths = app.hermes.android.model.PlanParser.pinned(f.text, home)
+        if (paths.isEmpty()) return emptyList()
+        val skills = describe(bot)["skills"].arr.orEmpty()
+        if (skills.none { it["name"].str == "plan-mode" && it["enabled"].bool == true }) return emptyList()
+        return paths
+    }
 
     suspend fun installedSkills(bot: Bot): List<SkillInfo> =
         describe(bot)["skills"].arr.orEmpty().mapNotNull { s -> s["name"].str?.let { SkillInfo(it, "", s["enabled"].bool ?: true) } }
@@ -726,6 +767,131 @@ class Machine(saved: SavedMachine) {
         if (slug != null) gateway.request("pet.select", mapOf("slug" to slug, "profile" to bot.name), timeoutMs = 120_000)
         else gateway.request("pet.disable", mapOf("profile" to bot.name))
         loadAvatar(bot, force = true)
+    }
+
+    suspend fun diagnostics(): String {
+        val endpoint = url.toHttpUrlOrNull() ?: return "Invalid Webapp address."
+        val target = Request.Builder().url(endpoint).head().build()
+        val lines = mutableListOf("Port " + target.url.port)
+        lines += withContext(Dispatchers.IO) {
+            try {
+                Http.client.newBuilder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
+                    .newCall(target).execute().use { result ->
+                        (if (target.url.isHttps) "HTTPS" else "Unencrypted HTTP") + " reached · HTTP " + result.code
+                    }
+            } catch (_: java.net.UnknownHostException) { "Host not found. Check DNS or your VPN." }
+            catch (_: javax.net.ssl.SSLException) { "TLS failed. Check the hostname and certificate." }
+            catch (_: Exception) { "Webapp unreachable. Check network, tunnel and port." }
+        }
+        if (isConnected) {
+            lines += try {
+                gateway.request("profiles.list", mapOf("include_sessions" to false), 8000)
+                if (gateway.canonical) "Authenticated · session authority" else "Authenticated · legacy gateway"
+            } catch (_: Exception) { "Gateway check failed. Reconnect or sign in again." }
+            val available = try {
+                val (body, code) = kotlinx.coroutines.withTimeout(8000) {
+                    http(Request.Builder().url(url.trimEnd('/') + "/api/plugins/hermes-mobile-app-connector/pair").get())
+                }
+                code == 200 && parseJson(body) is kotlinx.serialization.json.JsonObject
+            } catch (_: Exception) { false }
+            lines += if (available) "Mobile connector responds. Push delivery has not been tested." else "Mobile connector unavailable or access denied."
+        } else lines += if (isSignedIn) "Gateway offline. Reconnect to verify your login." else "Sign in to check the gateway."
+        return lines.joinToString("\n")
+    }
+
+    data class AttentionItem(
+        val sid: String, val profile: String?, val pid: String, val rpc: JsonElement?, val generation: Int?,
+        val deadline: Long, val approval: app.hermes.android.model.PendingApproval?,
+        val question: app.hermes.android.model.PendingClarify?, val id: String = newId()
+    )
+    var attention by mutableStateOf<List<AttentionItem>>(emptyList())
+    var attentionError by mutableStateOf<String?>(null)
+    var sending by mutableStateOf(emptySet<String>())
+    private var checkingApprovals = false
+
+    fun track(kind: String, sid: String, profile: String?, data: JsonElement, generation: Int?, rpc: JsonElement? = null) {
+        if (!isSignedIn || sid.isEmpty()) return
+        val pid = data["prompt_id"].str ?: data["request_id"].str ?: rpc.str ?: data["id"].str
+        if (kind == "request.cancel" || kind.endsWith(".cancelled") || kind.endsWith(".settled")) {
+            attention = attention.filterNot { item ->
+                item.sid == sid && (profile == null || item.profile == profile) &&
+                    (generation == null || item.generation == null || generation == item.generation) &&
+                    (if (pid != null) item.pid == pid || item.rpc.str == pid else kind == "approval.cancelled" && item.approval != null)
+            }
+            return
+        }
+        if ((kind != "approval" && kind != "clarify") || pid.isNullOrEmpty()) return
+        if (generation != null && attention.any { it.sid == sid && it.profile == profile && (it.generation ?: generation) > generation }) return
+        val now = System.currentTimeMillis()
+        attention = attention.filter { it.deadline > now }
+        if (attention.any { it.sid == sid && it.pid == pid && it.profile == profile && it.generation == generation && it.rpc == rpc }) return
+        val raw = data["expires_at"] ?: data["deadline"] ?: data["expires_at_ms"]
+        var deadline = now + (minOf(data["timeout_seconds"].dbl ?: 600.0, 600.0) * 1000).toLong()
+        if (raw != null && raw !is kotlinx.serialization.json.JsonNull) {
+            val time = raw.str?.toDoubleOrNull()?.let { if (it > 1e11) it.toLong() else (it * 1000).toLong() }
+                ?: runCatching { java.time.Instant.parse(raw.str).toEpochMilli() }.getOrNull() ?: return
+            deadline = minOf(deadline, time)
+        }
+        if (deadline <= now) return
+        alerts.record(if (kind == "approval") "approval" else "question", sid, profile, pid)
+        attention = attention.filterNot { it.sid == sid && it.pid == pid && it.profile == profile } +
+            AttentionItem(sid, profile, pid, rpc, generation, deadline,
+                if (kind == "approval") app.hermes.android.model.PendingApproval.from(pid, data, rpc, generation) else null,
+                if (kind == "clarify") app.hermes.android.model.PendingClarify.from(pid, data, rpc, generation) else null)
+    }
+
+    suspend fun refreshApprovals() {
+        if (!isConnected || checkingApprovals) return
+        checkingApprovals = true
+        val epoch = sessionEpoch
+        try {
+            for (bot in bots) {
+                val sid = bot.canonicalResolvedID ?: bot.canonicalSessionID ?: continue
+                if (!isConnected || epoch != sessionEpoch) return
+                val before = attention.map { it.id }.toSet()
+                val result = try { gateway.request("approval.pending", mapOf("profile" to bot.name, "session_id" to sid), 5000) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { continue }
+                if (!isConnected || epoch != sessionEpoch) return
+                val rows = result["approvals"].arr ?: continue
+                val live = rows.mapNotNull { it["request_id"].str }.toSet()
+                attention = attention.filterNot { it.id in before && it.profile == bot.name && it.sid == sid &&
+                    it.approval != null && it.rpc == null && it.generation == null && it.pid !in live }
+                for (row in rows) {
+                    val rid = row["request_id"].str ?: continue
+                    if (attention.none { it.sid == sid && it.pid == rid && (it.profile == null || it.profile == bot.name) })
+                        track("approval", sid, bot.name, row, row["execution_generation"].dbl?.toInt())
+                }
+            }
+        } finally { checkingApprovals = false }
+    }
+
+    suspend fun respond(item: AttentionItem, choice: String? = null, answers: Map<String, String>? = null) {
+        if (item.approval != null && !item.approval.isPaymentFill && choice != "deny" &&
+            !app.hermes.android.core.DeviceAuth.authenticate("Confirm this approval")) {
+            attentionError = "Authentication required."
+            return
+        }
+        if (!isConnected || item !in attention || item.deadline <= System.currentTimeMillis() || item.id in sending) return
+        sending = sending + item.id
+        attentionError = null
+        val epoch = sessionEpoch
+        try {
+            if (item.rpc != null) {
+                if (choice != null) gateway.respond(item.rpc, mapOf("choice" to choice))
+                else gateway.respond(item.rpc, mapOf("answers" to answers.orEmpty(), "outcome" to "submitted"))
+            } else {
+                val params = mutableMapOf<String, Any?>("session_id" to item.sid, "prompt_id" to item.pid, "request_id" to item.pid)
+                item.profile?.let { params["profile"] = it }
+                item.generation?.let { params["execution_generation"] = it }
+                if (choice != null) params["choice"] = choice else params["answer"] = answers?.values?.firstOrNull().orEmpty()
+                val result = gateway.request(if (choice == null) "clarify.respond" else "approval.respond", params)
+                if (result["resolved"].bool == false) attentionError = "This request is no longer pending."
+            }
+            attention = attention - item
+        } catch (e: Exception) {
+            if (epoch == sessionEpoch) attentionError = "Could not send the response. Check your connection and retry."
+        } finally { sending = sending - item.id }
     }
 
     companion object {

@@ -25,8 +25,9 @@ final class BotChat: Identifiable {
     var isStreaming = false
     var statusLine: String?
     var bannerError: String?
-    var pendingApproval: PendingApproval?
-    var pendingClarify: PendingClarify?
+    var attentionItem: AttentionItem? {
+        machine?.attention.first { owns(sessionID: $0.sid) && ($0.profile == nil || $0.profile == bot.name) && $0.deadline > Date() }
+    }
     var secureRequest: SecureRequest?
     var modelLabel: String
     /// The chat's working folder on the machine (relative file paths in tool calls start here).
@@ -184,6 +185,31 @@ final class BotChat: Identifiable {
         syncArtifacts(older.flatMap(\.tools), live: false, older: true)
     }
 
+    func switchModel(_ model: String, provider: String, confirmed: Bool) async throws -> String? {
+        guard let gateway, machine?.cacheID == cacheID, !isStreaming, !attaching else {
+            throw GatewayClient.RPCError(code: -1, message: "Wait for the conversation to finish loading or replying.")
+        }
+        let reset = model.isEmpty
+        guard reset || [model, provider].allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.contains(where: \.isWhitespace) }) else {
+            throw GatewayClient.RPCError(code: -1, message: "Unsupported model or provider name.")
+        }
+        let sid = try await ensureSession()
+        guard !sid.isEmpty, machine?.cacheID == cacheID else { throw CancellationError() }
+        let result = try await gateway.request("config.set", [
+            "session_id": sid, "profile": bot.name, "scope": "session", "key": "model",
+            "value": reset ? "reset" : "\(model) --provider \(provider) --session",
+            "confirm_expensive_model": confirmed
+        ])
+        if result["confirm_required"]?.bool == true {
+            return result["confirm_message"]?.string ?? "This model may cost more."
+        }
+        guard result["scope"]?.string == "session", runtimeID == sid else {
+            throw GatewayClient.RPCError(code: -1, message: "Gateway did not confirm a session model. Refresh this chat.")
+        }
+        modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model
+        return nil
+    }
+
     private func ensureSession() async throws -> String {
         if let runtimeID { return runtimeID }
         guard let gateway else { throw GatewayClient.RPCError(code: -2, message: "Not connected") }
@@ -235,14 +261,38 @@ final class BotChat: Identifiable {
     /// carry (V4A patches) are read from the machine right away, so that version is kept.
     private func syncArtifacts(_ tools: [ToolActivity]? = nil, live: Bool, older: Bool = false) {
         guard machine?.cacheID == cacheID else { return }
-        if let key = transcriptID ?? runtimeID { artifacts.bind(machineID: cacheID, key: key) }
+        if let key = transcriptID ?? runtimeID { artifacts.bind(machineID: cacheID, key: ArtifactLogic.cacheKey(profile: bot.name, session: key)) }
         let fetch = artifacts.ingest(tools ?? messages.flatMap(\.tools), cwd: workspaceDir, live: live, older: older)
+        if !older, !isSideChat, let key = transcriptID ?? runtimeID { syncPlans(key) }
         guard live, !fetch.isEmpty, let machine else { return }
         let profile = bot.name
         Task { [weak self] in
             for path in fetch {
                 guard let f = try? await machine.readText(path: path, profile: profile), !f.binary else { continue }
                 self?.artifacts.recordRead(path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
+    @ObservationIgnored private var lastPlanCheck: Date?
+    private func syncPlans(_ session: String) {
+        guard let m = machine, m.isConnected, m.cacheID == cacheID else { return }
+        if let t = lastPlanCheck, Date().timeIntervalSince(t) < 30 { return }
+        lastPlanCheck = Date()
+        let epoch = m.planEpoch
+        Task { [weak self] in
+            guard let self else { return }
+            let paths = (try? await m.pinnedPlans(profile: bot.name)) ?? []
+            guard (transcriptID ?? runtimeID) == session, m.cacheID == cacheID, epoch == m.planEpoch else { return }
+            artifacts.controlledPlans = Set(paths)
+            for path in paths where !artifacts.isDirty(path) {
+                guard m.cacheID == cacheID, epoch == m.planEpoch, m.isConnected else { return }
+                guard let f = try? await m.readText(path: path, profile: bot.name),
+                      m.isConnected, m.cacheID == cacheID, epoch == m.planEpoch,
+                      (transcriptID ?? runtimeID) == session, f.path == path, !f.binary, !f.truncated,
+                      !artifacts.isDirty(path), PlanParser.parse(f.text) != nil else { continue }
+                artifacts.pin(path)
+                artifacts.recordRead(path, text: f.text, truncated: false)
             }
         }
     }
@@ -269,19 +319,51 @@ final class BotChat: Identifiable {
                 messages.append(m)
             }
         }
-        // Prompts still waiting from before we attached
-        for p in snap["prompts"]?.array ?? [] {
-            let pid = p["prompt_id"]?.string ?? UUID().uuidString
-            let gen = p["execution_generation"]?.double.map { Int($0) }
-            if p["kind"]?.string == "clarify" {
-                pendingClarify = PendingClarify(promptID: pid, params: p, rpcID: nil, generation: gen)
-            } else {
-                pendingApproval = PendingApproval(promptID: pid, params: p, rpcID: nil, generation: gen)
+        if let sid = runtimeID, let prompts = snap["prompts"]?.array, let machine, machine.cacheID == cacheID {
+            machine.attention.removeAll { $0.sid == sid && $0.rpc == nil && $0.generation != nil && ($0.profile == nil || $0.profile == bot.name) }
+            for p in prompts {
+                guard let kind = p["kind"]?.string, kind == "clarify" || kind == "approval" else { continue }
+                machine.track(kind, sid: sid, profile: bot.name, data: p, generation: p["execution_generation"]?.double.map { Int($0) } ?? generation)
             }
         }
     }
 
     // MARK: Sending
+
+    @ObservationIgnored private var spaceRequest: (id:String, signature:String, prompt:String, session:String?)?
+    func generateSpace(_ space:PulseSpace, web:Bool) async {
+        guard isSideChat, messages.isEmpty, storedID == nil, !isStreaming,
+              let m = machine, m.cacheID == cacheID, m.isConnected,
+              m.alerts.pulse.profiles[bot.name]?.spaces.contains(where:{ $0.id == space.id && $0.summary == space.summary }) == true else {
+            bannerError = "Couldn’t start the update. Reopen the space and try again."
+            return
+        }
+        let prompt = space.oneTimePrompt(web:web)
+        spaceRequest = (space.id,digest(space.summary),prompt,nil)
+        await submit(text:prompt,files:[])
+    }
+
+    private func clearSpaceRequest() {
+        defer { spaceRequest = nil }
+        guard let request = spaceRequest, let m = machine, m.cacheID == cacheID,
+              var profile = m.alerts.pulse.profiles[bot.name],
+              let j = profile.spaces.firstIndex(where:{ $0.id == request.id && $0.pendingSession == request.session && request.session != nil }) else { return }
+        profile.spaces[j].pendingSession = nil
+        m.alerts.pulse.put(bot.name,profile)
+    }
+
+    private func saveSpaceReply(_ reply:String) {
+        guard let request = spaceRequest, let m = machine, m.isSignedIn, m.cacheID == cacheID,
+              messages.last(where:{ $0.role == .user })?.text == request.prompt,
+              !reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              var profile = m.alerts.pulse.profiles[bot.name],
+              let index = profile.spaces.firstIndex(where:{ $0.id == request.id && digest($0.summary) == request.signature && $0.pendingSession == request.session && request.session != nil }) else { return }
+        profile.spaces[index].pendingSession = nil
+        profile.spaces[index].generated = String(reply.prefix(32000))
+        profile.spaces[index].generatedFor = request.signature
+        profile.spaces[index].generatedAfter = profile.last
+        m.alerts.pulse.put(bot.name,profile)
+    }
 
     func send(_ override: String? = nil) async {
         let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -339,6 +421,14 @@ final class BotChat: Identifiable {
 
         do {
             let sid = try await ensureSession()
+            if let request = spaceRequest, let m = machine, m.cacheID == cacheID,
+               var profile = m.alerts.pulse.profiles[bot.name],
+               let j = profile.spaces.firstIndex(where:{ $0.id == request.id && digest($0.summary) == request.signature }) {
+                let session = storedID ?? sid
+                spaceRequest?.session = session
+                profile.spaces[j].pendingSession = session
+                m.alerts.pulse.put(bot.name,profile)
+            }
 
             var attached: [[String: String]] = []
             var fileRefs: [String] = []
@@ -593,6 +683,10 @@ final class BotChat: Identifiable {
             let reply = messages.last(where: { $0.role == .assistant })?.text ?? finalText
             let browserActions = p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
                 ? nil : BrowserProtocol.actions(in: reply)
+            if p["status"]?.string != "interrupted", p["error"]?.string?.isEmpty != false, p["response_reused"]?.bool != true {
+                saveSpaceReply(reply)
+            }
+            clearSpaceRequest()
             finishTurn()
             Haptics.success()
             speakReplyIfNeeded()
@@ -610,31 +704,11 @@ final class BotChat: Identifiable {
         case "error":
             bannerError = p["message"]?.string ?? "Hermes hit an error."
             if isStreaming { fail(bannerError ?? "") }
-        case "approval.request":
-            let pid = p["prompt_id"]?.string ?? p["request_id"]?.string ?? UUID().uuidString
-            pendingApproval = PendingApproval(promptID: pid, params: p, rpcID: nil,
-                                              generation: event.generation ?? generation)
-            Haptics.warning()
-        case "clarify.request":
-            let pid = p["prompt_id"]?.string ?? UUID().uuidString
-            pendingClarify = PendingClarify(promptID: pid, params: p, rpcID: nil,
-                                            generation: event.generation ?? generation)
-            Haptics.warning()
-        case "approval.cancelled":
-            pendingApproval = nil
-        case "request.cancel":
-            let rid = p["id"]?.string
-            if pendingApproval?.id == rid { pendingApproval = nil }
-            if pendingClarify?.id == rid { pendingClarify = nil }
-        default:
-            if event.type.hasSuffix(".settled"), let pid = p["prompt_id"]?.string {
-                if pendingApproval?.id == pid { pendingApproval = nil }
-                if pendingClarify?.id == pid { pendingClarify = nil }
-            }
+        case "approval.request", "clarify.request": Haptics.warning()
+        default: break
         }
     }
 
-    /// Legacy wire: approval / clarify arrive as server→client requests.
     func handle(_ req: GatewayClient.ServerRequest) {
         if let secure = SecureRequest(method: req.method, params: req.params, rpcID: req.id) {
             // A newer prompt replaces an older one; the older one gets an explicit "skipped".
@@ -643,14 +717,6 @@ final class BotChat: Identifiable {
             Haptics.warning()
             return
         }
-        let rid = req.id.string ?? UUID().uuidString
-        if req.method == "approval" {
-            pendingApproval = PendingApproval(promptID: req.params["request_id"]?.string ?? rid,
-                                              params: req.params, rpcID: req.id, generation: nil)
-        } else {
-            pendingClarify = PendingClarify(promptID: rid, params: req.params, rpcID: req.id, generation: nil)
-        }
-        Haptics.warning()
     }
 
     /// Answers the open masked prompt. `nil` / empty means the user declined. The value goes out in the
@@ -659,37 +725,6 @@ final class BotChat: Identifiable {
         guard let req = secureRequest else { return }
         secureRequest = nil
         gateway?.respond(to: req.rpcID, result: ["value": value ?? ""])
-    }
-
-    func answerApproval(_ choice: String) async {
-        guard let a = pendingApproval, let gateway, let sid = runtimeID else { return }
-        pendingApproval = nil
-        if let rpc = a.rpcID {
-            gateway.respond(to: rpc, result: ["choice": choice])
-            return
-        }
-        do {
-            try await gateway.request("approval.respond", [
-                "session_id": sid, "profile": bot.name, "prompt_id": a.id,
-                "execution_generation": a.generation ?? generation ?? 0, "choice": choice,
-            ])
-        } catch { bannerError = error.localizedDescription }
-    }
-
-    func answerClarify(_ answers: [String: String]) async {
-        guard let c = pendingClarify, let gateway, let sid = runtimeID else { return }
-        pendingClarify = nil
-        if let rpc = c.rpcID {
-            gateway.respond(to: rpc, result: ["answers": answers, "outcome": "submitted"])
-            return
-        }
-        do {
-            try await gateway.request("clarify.respond", [
-                "session_id": sid, "profile": bot.name, "prompt_id": c.id,
-                "execution_generation": c.generation ?? generation ?? 0,
-                "answer": answers.values.first ?? "",
-            ])
-        } catch { bannerError = error.localizedDescription }
     }
 
     // MARK: Voice
@@ -751,9 +786,13 @@ final class BotChat: Identifiable {
         isStreaming = false
         statusLine = nil
         mutateLast { $0.isStreaming = false }
+        if let m = machine, m.cacheID == cacheID, let sid = transcriptID {
+            m.alerts.pulse.ingest(m,bot,sid,messages)
+        }
     }
 
     private func fail(_ message: String) {
+        clearSpaceRequest()
         mutateLast { m in
             m.isStreaming = false
             m.errorText = message

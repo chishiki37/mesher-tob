@@ -91,6 +91,13 @@ enum ServerSettings {
         return comps.url
     }
 
+    static func relayKey(_ id: String) -> String? {
+        keychainData("relay." + id).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    static func saveRelayKey(_ id: String, value: String?) {
+        setKeychainData("relay." + id, value?.data(using: .utf8))
+    }
+
     private static func keychainData(_ account: String) -> Data? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,

@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var lockRequest = UUID()
     @State private var checkingLock = false
     @State private var lockFailed = false
+    @State private var briefing: HubRequest?
     @State private var showAdd = false
     @State private var voice = Voice.shared
     @State private var confirmClearBrowser = false
@@ -47,6 +48,22 @@ struct SettingsView: View {
                     Button { showAdd = true } label: { Label("Add a machine", systemImage: "plus") }
                 }
 
+                Section("Daily briefing") {
+                    ForEach(store.machines.filter(\.isSignedIn)) { m in
+                        if let bot = m.pulseDefault ?? m.bots.first {
+                            Button { briefing = HubRequest(.pulse,bot:bot) } label: {
+                                HStack {
+                                    Text(m.label)
+                                    Spacer()
+                                    Text(m.alerts.pulse.profiles[bot.name]?.time ?? "07:30")
+                                    Image(systemName:"chevron.right")
+                                }
+                            }
+                        }
+                    }
+                }.sheet(item:$briefing) { request in
+                    PulseHub(request:request) { _,_ in }
+                }
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
@@ -129,6 +146,10 @@ struct AddMachineSheet: View {
                 Section {
                     TextField("https://machine.tailnet.ts.net", text: $urlText)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if let endpoint = ServerSettings.normalize(urlText) {
+                        Text("Connecting to " + endpoint.absoluteString).font(.caption)
+                        Text("HTTPS tunnels normally use port 443. For a direct Webapp connection, check port 9120.").font(.footnote)
+                    }
                     TextField("Name (e.g. Mac Studio, VPS)", text: $label)
                     if useToken { SecureField("Access token", text: $token) }
                 } header: {
@@ -195,7 +216,7 @@ struct AddMachineSheet: View {
     }
 }
 
-private struct MachineDetailView: View {
+struct MachineDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let machine: Machine
@@ -212,6 +233,10 @@ private struct MachineDetailView: View {
             Section {
                 TextField("Name", text: $label).onSubmit { store.rename(machine, to: label) }
                 LabeledContent("Address", value: machine.url.absoluteString)
+                ConnectionCheck(machine: machine)
+                if machine.isSignedIn {
+                    NavigationLink("Notifications and tasks") { AlertSettings(machine: machine) }
+                }
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
                         MachineStatusDot(status: machine.shownStatus)
@@ -423,5 +448,53 @@ private struct CopyBlock: View {
         .padding(12)
         .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.stroke))
+    }
+}
+
+private struct ConnectionCheck: View {
+    let machine: Machine
+    @State private var report = ""
+    @State private var testing = false
+
+    var body: some View {
+        Button(testing ? "Checking…" : "Test connection") {
+            testing = true
+            report = ""
+            Task {
+                defer { testing = false }
+                let target = machine.url
+                var lines = ["Port " + String(target.port ?? (target.scheme == "https" ? 443 : 80))]
+                do {
+                    var request = URLRequest(url: target, timeoutInterval: 8)
+                    request.httpMethod = "HEAD"
+                    let session = URLSession(configuration: .ephemeral)
+                    defer { session.invalidateAndCancel() }
+                    let (_, response) = try await session.data(for: request)
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    lines.append((target.scheme == "https" ? "HTTPS" : "Unencrypted HTTP") + " reached · HTTP " + String(code))
+                } catch let e as URLError {
+                    switch e.code {
+                    case .cannotFindHost, .dnsLookupFailed: lines.append("Host not found. Check DNS or your VPN.")
+                    case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot:
+                        lines.append("TLS failed. Check the hostname and certificate.")
+                    default: lines.append("Webapp unreachable. Check network, tunnel and port.")
+                    }
+                } catch { lines.append("Webapp check failed.") }
+                if machine.isConnected {
+                    do {
+                        _ = try await machine.gateway.request("profiles.list", ["include_sessions": false], timeout: 8)
+                        lines.append(machine.gateway.canonical ? "Authenticated · session authority" : "Authenticated · legacy gateway")
+                    } catch { lines.append("Gateway check failed. Reconnect or sign in again.") }
+                    var probe = URLRequest(url: target.appendingPathComponent("api/plugins/hermes-mobile-app-connector/pair"), timeoutInterval: 8)
+                    probe.httpMethod = "GET"
+                    if let (data, code) = try? await machine.http(probe), code == 200,
+                       (try? JSONSerialization.jsonObject(with: data)) is [String: Any] {
+                        lines.append("Mobile connector responds. Push delivery has not been tested.")
+                    } else { lines.append("Mobile connector unavailable or access denied.") }
+                } else { lines.append(machine.isSignedIn ? "Gateway offline. Reconnect to verify your login." : "Sign in to check the gateway.") }
+                report = lines.joined(separator: "\n")
+            }
+        }.disabled(testing || !ServerSettings.permits(machine.saved))
+        if !report.isEmpty { Text(report).font(.footnote).textSelection(.enabled) }
     }
 }

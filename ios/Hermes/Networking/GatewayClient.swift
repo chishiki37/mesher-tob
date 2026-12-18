@@ -20,6 +20,7 @@ final class GatewayClient {
         let sessionID: String?
         let payload: JSONValue
         let generation: Int?
+        let profile: String?
     }
 
     struct ServerRequest {
@@ -109,6 +110,7 @@ final class GatewayClient {
     }
 
     func disconnect(reason: String = "closed") {
+        connectionGeneration += 1
         pingTask?.cancel(); pingTask = nil
         receiveTask?.cancel(); receiveTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -255,7 +257,7 @@ final class GatewayClient {
                 readyWaiter = nil
             }
             onEvent?(Event(type: type, sessionID: params["session_id"]?.string, payload: payload,
-                           generation: gen.map { Int($0) }))
+                           generation: gen.map { Int($0) }, profile: params["profile"]?.string ?? payload["profile"]?.string))
             return
         }
 

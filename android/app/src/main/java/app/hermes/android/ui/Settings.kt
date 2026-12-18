@@ -37,6 +37,7 @@ import app.hermes.android.core.Haptics
 import app.hermes.android.core.ServerSettings
 import app.hermes.android.core.openUrl
 import app.hermes.android.net.SignInCancelled
+import app.hermes.android.vm.pulseDefault
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.Machine
 import app.hermes.android.vm.MachineStatus
@@ -75,6 +76,13 @@ fun SettingsScreen() {
                     FormDivider()
                 }
                 FormRow("Add a machine", icon = Icons.Default.Add, onClick = { Nav.push("add-machine") { AddMachineScreen() } })
+            }
+            FormSection("Daily briefing") {
+                for (m in AppStore.machines.filter { it.isSignedIn }) {
+                    val bot = m.pulseDefault ?: m.bots.firstOrNull() ?: continue
+                    FormRow(m.label,value=m.alerts.pulse.profiles[bot.name]?.time ?: "07:30",chevron=true,
+                        onClick={ showHub("Daily briefing",bot.id) })
+                }
             }
             FormSection("Appearance") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -130,6 +138,10 @@ fun AddMachineScreen() {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("WEBAPP ADDRESS", color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Field(urlText, { urlText = it }, "https://machine.tailnet.ts.net", keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri)
+            ServerSettings.normalize(urlText)?.let { endpoint ->
+                Text("Connecting to " + endpoint, color = Theme.textSecondary, fontSize = 12.sp)
+                Text("HTTPS tunnels normally use port 443. For a direct Webapp connection, check port 9120.", color = Theme.textSecondary, fontSize = 12.sp)
+            }
             val insecure = ServerSettings.normalize(urlText)?.startsWith("http://") == true
             var allowHTTP by remember(urlText) { mutableStateOf(false) }
             if (insecure) FormToggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", allowHTTP) { allowHTTP = it }
@@ -189,6 +201,10 @@ fun MachineDetailScreen(machine: Machine) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Field(label, { label = it }, "Name", label = "Name") }
             FormSection {
                 FormRow("Address", machine.url)
+                if (ServerSettings.permits(machine.saved)) ConnectionCheck(machine)
+                if (machine.isSignedIn) FormRow("Notifications and tasks", chevron = true, onClick = {
+                    Nav.push("alerts-" + machine.id) { AlertSettings(machine) }
+                })
                 FormDivider()
                 FormRow("Status", statusText) { MachineStatusDot(machine.shownStatus) }
                 machine.tokens?.provider?.takeIf { it.isNotEmpty() }?.let { p ->
@@ -264,3 +280,18 @@ private fun MachineModelsSection(machine: Machine) {
     }
 }
 
+
+@Composable
+private fun ConnectionCheck(machine: Machine) {
+    val scope = rememberCoroutineScope()
+    var report by remember(machine.cacheID) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    FormRow(if (busy) "Checking…" else "Test connection", onClick = {
+        if (!busy) scope.launch {
+            busy = true
+            report = ""
+            try { report = machine.diagnostics() } finally { busy = false }
+        }
+    })
+    if (report.isNotEmpty()) Text(report, color = Theme.textSecondary, modifier = Modifier.padding(14.dp))
+}

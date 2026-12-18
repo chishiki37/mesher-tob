@@ -38,6 +38,13 @@ final class Machine: Identifiable {
     let gateway = GatewayClient()
     var bots: [Bot] = []
     var rooms: [Room] = []
+    var alerts: MachineAlerts
+    var attention: [AttentionItem] = []
+    var attentionError: String?
+    var sending: Set<UUID> = []
+    var checkingApprovals = false
+    var favorites: Set<String> = []
+    var hiddenBots: Set<String> = []
     /// Last good chat list per bot name. Kept through reconnects and failed fetches, so the
     /// Chats tab never empties just because the socket blinked.
     var chatCache: [String: [ChatListItem]] = [:]
@@ -61,12 +68,16 @@ final class Machine: Identifiable {
 
     init(saved: SavedMachine) {
         id = saved.id
-        cacheID = UserDefaults.standard.string(forKey: "cache." + saved.id.uuidString)
+        let localID = UserDefaults.standard.string(forKey: "cache." + saved.id.uuidString)
             .flatMap { UUID(uuidString: $0) } ?? saved.id
+        cacheID = localID
+        alerts = MachineAlerts(localID)
         label = saved.label
         url = saved.url
         tokens = ServerSettings.permits(saved) ? ServerSettings.tokens(for: saved.id) : nil
         if tokens != nil { status = .connecting; shownStatus = .connecting }
+        favorites = Set(UserDefaults.standard.stringArray(forKey: "pins." + cacheID.uuidString) ?? [])
+        hiddenBots = Set(UserDefaults.standard.stringArray(forKey: "hidden." + cacheID.uuidString) ?? [])
         if isSignedIn { restoreCache() } else { deleteCache() }
 
         gateway.onEvent = { [weak self] e in
@@ -79,7 +90,10 @@ final class Machine: Identifiable {
             self.onServerRequest?(self, r)
         }
         gateway.onState = { [weak self] state in
-            guard let self, case .closed(let reason) = state, self.status == .connected else { return }
+            guard let self, case .closed(let reason) = state else { return }
+            self.attention = []
+            self.alerts.disconnected()
+            guard self.status == .connected else { return }
             if reason == "auth" && !self.connecting { Task { await self.connect() } } else { self.scheduleReconnect() }
         }
     }
@@ -167,7 +181,11 @@ final class Machine: Identifiable {
         rooms = []; avatars = [:]; avatarRequests.removeAll()
         fileCache.removeAllObjects()
         deleteCache()
+        attention = []; attentionError = nil
+        favorites = []; hiddenBots = []; saveRoster()
+        alerts.erase()
         cacheID = UUID()
+        alerts = MachineAlerts(cacheID)
         UserDefaults.standard.set(cacheID.uuidString, forKey: "cache." + id.uuidString)
         status = .signedOut
     }
@@ -242,6 +260,13 @@ final class Machine: Identifiable {
                 self.shownStatus = self.status
             }
         }
+    }
+
+    func networkChanged() async {
+        guard !connecting, isSignedIn else { return }
+        let epoch = sessionEpoch
+        if isConnected, (try? await gateway.request("ping", [:], timeout: 5)) != nil { return }
+        if epoch == sessionEpoch { await connect() }
     }
 
     func wake() async {
@@ -426,7 +451,7 @@ final class Machine: Identifiable {
     func forgetChat(_ item: ChatListItem) {
         chatCache[item.bot.name]?.removeAll { $0.sessionID == item.sessionID }
         saveCache()
-        ArtifactBook.forget(machineID: cacheID, key: item.sessionID)
+        ArtifactBook.forget(machineID: cacheID, key: ArtifactLogic.cacheKey(profile: item.bot.name, session: item.sessionID))
     }
 
     // MARK: On-device cache (bots + chat list), cleared on sign-out
@@ -575,6 +600,22 @@ final class Machine: Identifiable {
     }
 
     // MARK: Skills
+
+    var planEpoch: Int { sessionEpoch }
+
+    func pinnedPlans(profile: String) async throws -> [String] {
+        guard isConnected, let bot = bots.first(where: { $0.name == profile }),
+              bot.path.hasPrefix("/"), !bot.path.split(separator: "/").contains("..") else { return [] }
+        let home = bot.path.hasSuffix("/") ? String(bot.path.dropLast()) : bot.path
+        let index = home + "/plans/PINNED"
+        let f = try await readText(path: index, profile: profile)
+        guard !f.binary, !f.truncated, f.path == index else { return [] }
+        let paths = PlanParser.pinned(f.text, home: home)
+        guard !paths.isEmpty else { return [] }
+        let profileInfo = try await describe(bot)
+        let skills = profileInfo["skills"]?.array ?? []
+        return skills.contains { $0["name"]?.string == "plan-mode" && $0["enabled"]?.bool == true } ? paths : []
+    }
 
     func installedSkills(for bot: Bot) async throws -> [SkillInfo] {
         let d = try await describe(bot)
@@ -736,5 +777,118 @@ final class Machine: Identifiable {
             try await gateway.request("pet.disable", ["profile": bot.name])
         }
         loadAvatar(bot, force: true)
+    }
+}
+
+// A presentation ID distinguishes successive requests even if an older gateway reuses IDs.
+struct AttentionItem: Identifiable {
+    let id = UUID()
+    let sid: String
+    let profile: String?
+    let pid: String
+    let rpc: JSONValue?
+    let generation: Int?
+    let deadline: Date
+    let approval: PendingApproval?
+    let question: PendingClarify?
+}
+
+extension Machine {
+    var homeBots: [Bot] {
+        let shown = bots.filter { !hiddenBots.contains($0.name) }
+        return shown.filter { favorites.contains($0.name) } + shown.filter { !favorites.contains($0.name) }
+    }
+
+    func saveRoster() {
+        UserDefaults.standard.set(Array(favorites), forKey: "pins." + cacheID.uuidString)
+        UserDefaults.standard.set(Array(hiddenBots), forKey: "hidden." + cacheID.uuidString)
+    }
+
+    func track(_ kind: String, sid: String, profile: String?, data: JSONValue,
+               generation: Int?, rpc: JSONValue? = nil) {
+        guard isSignedIn, !sid.isEmpty else { return }
+        let pid = data["prompt_id"]?.string ?? data["request_id"]?.string ?? rpc?.string ?? data["id"]?.string
+        if kind == "request.cancel" || kind.hasSuffix(".cancelled") || kind.hasSuffix(".settled") {
+            attention.removeAll { item in
+                item.sid == sid && (profile == nil || item.profile == profile) &&
+                (generation == nil || item.generation == nil || item.generation == generation) &&
+                (pid != nil ? (item.pid == pid || item.rpc?.string == pid) : (kind == "approval.cancelled" && item.approval != nil))
+            }
+            return
+        }
+        guard kind == "approval" || kind == "clarify", let pid, !pid.isEmpty else { return }
+        if let gen = generation, attention.contains(where: {
+            $0.sid == sid && $0.profile == profile && ($0.generation ?? gen) > gen
+        }) { return }
+        let now = Date()
+        attention.removeAll { $0.deadline <= now }
+        if attention.contains(where: { $0.sid == sid && $0.pid == pid && $0.profile == profile && $0.generation == generation && $0.rpc == rpc }) { return }
+        let raw = data["expires_at"] ?? data["deadline"] ?? data["expires_at_ms"]
+        var deadline = now.addingTimeInterval(min(600, data["timeout_seconds"]?.double ?? 600))
+        if let raw {
+            if let t = raw.double { deadline = min(deadline, Date(timeIntervalSince1970: t > 1e11 ? t / 1000 : t)) }
+            else if raw != .null {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let value = raw.string ?? ""
+                guard let date = iso.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return }
+                deadline = min(deadline, date)
+            }
+        }
+        guard deadline > now else { return }
+        attention.removeAll { $0.sid == sid && $0.pid == pid && $0.profile == profile }
+        alerts.record(kind == "approval" ? "approval" : "question", sid: sid, profile: profile, identity: pid)
+        attention.append(AttentionItem(sid: sid, profile: profile, pid: pid, rpc: rpc, generation: generation, deadline: deadline,
+            approval: kind == "approval" ? PendingApproval(promptID: pid, params: data, rpcID: rpc, generation: generation) : nil,
+            question: kind == "clarify" ? PendingClarify(promptID: pid, params: data, rpcID: rpc, generation: generation) : nil))
+    }
+
+    func refreshApprovals() async {
+        guard isConnected, !checkingApprovals else { return }
+        checkingApprovals = true
+        defer { checkingApprovals = false }
+        let epoch = sessionEpoch
+        let targets = bots.compactMap { b in (b.canonicalResolvedID ?? b.canonicalSessionID).map { (b.name, $0) } }
+        for (profile, sid) in targets {
+            guard isConnected, sessionEpoch == epoch, !Task.isCancelled else { return }
+            let before = Set(attention.map(\.id))
+            guard let result = try? await gateway.request("approval.pending", ["profile": profile, "session_id": sid], timeout: 5),
+                  let rows = result["approvals"]?.array, sessionEpoch == epoch, isConnected else { continue }
+            let live = Set(rows.compactMap { $0["request_id"]?.string })
+            attention.removeAll { before.contains($0.id) && $0.profile == profile && $0.sid == sid && $0.approval != nil &&
+                $0.rpc == nil && $0.generation == nil && !live.contains($0.pid) }
+            for row in rows {
+                guard let rid = row["request_id"]?.string,
+                      !attention.contains(where: { $0.sid == sid && $0.pid == rid && ($0.profile == nil || $0.profile == profile) }) else { continue }
+                track("approval", sid: sid, profile: profile, data: row, generation: row["execution_generation"]?.double.map { Int($0) })
+            }
+        }
+    }
+
+    func respond(_ item: AttentionItem, choice: String? = nil, answers: [String: String]? = nil) async {
+        if item.approval != nil && item.approval?.isPaymentFill != true && choice != "deny" {
+            guard await DeviceAuth.authenticate("Confirm this approval") else { attentionError = "Authentication required."; return }
+        }
+        guard isConnected, attention.contains(where: { $0.id == item.id }), item.deadline > Date(),
+              sending.insert(item.id).inserted else { return }
+        defer { sending.remove(item.id) }
+        attentionError = nil
+        let epoch = sessionEpoch
+        do {
+            if let rpc = item.rpc {
+                if let choice { gateway.respond(to: rpc, result: ["choice": choice]) }
+                else { gateway.respond(to: rpc, result: ["answers": answers ?? [:], "outcome": "submitted"]) }
+            } else {
+                var params: [String: Any] = ["session_id": item.sid, "prompt_id": item.pid, "request_id": item.pid]
+                if let profile = item.profile { params["profile"] = profile }
+                if let gen = item.generation { params["execution_generation"] = gen }
+                if let choice { params["choice"] = choice } else { params["answer"] = answers?.values.first ?? "" }
+                let res = try await gateway.request(choice == nil ? "clarify.respond" : "approval.respond", params)
+                if res["resolved"]?.bool == false { attentionError = "This request is no longer pending." }
+            }
+            attention.removeAll { $0.id == item.id }
+        } catch {
+            if epoch == sessionEpoch { attentionError = "Could not send the response. Check your connection and retry." }
+        }
     }
 }

@@ -13,25 +13,39 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import app.hermes.android.model.ChatRoute
 import app.hermes.android.vm.AppStore
+import app.hermes.android.vm.resolveAlert
 
 /** Two tabs: Bots (the default, Bot Mode across every machine) and Chats (every ordinary conversation). */
 @Composable
 fun RootScreen() {
     BackHandler(enabled = Nav.overlays.isNotEmpty() || (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isNotEmpty()) {
         Nav.back()
+    }
+    LaunchedEffect(AppStore.alertTarget) {
+        val target = AppStore.alertTarget ?: return@LaunchedEffect
+        val m = AppStore.machines.firstOrNull { it.isSignedIn && it.alerts.binding == target.binding }
+        if (m == null) { AppStore.alertTarget = null; return@LaunchedEffect }
+        var route = m.resolveAlert(target.thread)
+        if (route == null && target.thread.isNotEmpty() && m.isConnected) {
+            m.refreshChats()
+            route = m.resolveAlert(target.thread)
+        }
+        if (AppStore.alertTarget != target || app.hermes.android.core.AppLock.locked) return@LaunchedEffect
+        AppStore.alertTarget = null
+        if (!m.isSignedIn || m.alerts.binding != target.binding) return@LaunchedEffect
+        if (route != null) Nav.openRoute(route) else Nav.push("attention") { AttentionInbox() }
+    }
+    LaunchedEffect(AppStore.openAttention) {
+        if (AppStore.openAttention && AppStore.anySignedIn) Nav.push("attention") { AttentionInbox() }
+        AppStore.openAttention = false
     }
     val signedIn = AppStore.machines.filter { it.isSignedIn }.map { it.id }.toSet()
     LaunchedEffect(signedIn) {
@@ -46,24 +60,18 @@ fun RootScreen() {
     LaunchedEffect(Unit) { if (!AppStore.anySignedIn && Nav.overlays.isEmpty()) Nav.push("settings") { SettingsScreen() } }
 
     Box(Modifier.fillMaxSize().background(Theme.background)) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
+        val drawer = rememberDrawerState(DrawerValue.Closed)
+        val scope = rememberCoroutineScope()
+        val menu: () -> Unit = { scope.launch { drawer.open() }; Unit }
+        val root = (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isEmpty() && Nav.overlays.isEmpty()
+        LaunchedEffect(root) { if (!root) drawer.close() }
+        ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=root,drawerContent={
+            WorkspaceMenu { scope.launch { drawer.close() } }
+        }) {
+            Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                 when (Nav.tab) {
-                    Nav.Tab.BOTS -> TabStack(Nav.botsStack) { BotsHomeScreen() }
-                    Nav.Tab.CHATS -> TabStack(Nav.chatsStack) { ChatsScreen() }
-                }
-            }
-            val inChat = (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isNotEmpty()
-            if (!inChat) {
-                NavigationBar(containerColor = Theme.background, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
-                    val colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Theme.textPrimary, selectedTextColor = Theme.textPrimary,
-                        unselectedIconColor = Theme.textTertiary, unselectedTextColor = Theme.textTertiary,
-                        indicatorColor = Theme.surface)
-                    NavigationBarItem(selected = Nav.tab == Nav.Tab.BOTS, onClick = { Nav.selectTab(Nav.Tab.BOTS) },
-                        icon = { Icon(Icons.Default.Groups, null) }, label = { Text("Bots") }, colors = colors)
-                    NavigationBarItem(selected = Nav.tab == Nav.Tab.CHATS, onClick = { Nav.selectTab(Nav.Tab.CHATS) },
-                        icon = { Icon(Icons.Default.Forum, null) }, label = { Text("Chats") }, colors = colors)
+                    Nav.Tab.BOTS -> TabStack(Nav.botsStack) { BotsHomeScreen(menu) }
+                    Nav.Tab.CHATS -> TabStack(Nav.chatsStack) { ChatsScreen(menu) }
                 }
             }
         }

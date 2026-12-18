@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Observation
 
 // MARK: - Artifacts (markdown files and HTML mini-apps the agent writes)
@@ -64,6 +65,13 @@ struct ArtifactState: Codable, Hashable {
 
 /// The pure part: detection, ingest, versions, caps. Mirrored 1:1 in Android's model/Artifacts.kt.
 enum ArtifactLogic {
+    // The directory is unique to the signed-in machine. Frame each UTF-8 component
+    // so profile/session boundaries and punctuation cannot collide.
+    static func cacheKey(profile: String, session: String) -> String {
+        let framed = String(profile.utf8.count) + ":" + profile + session
+        return SHA256.hash(data: Data(framed.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     static let tools: Set<String> = ["write_file", "patch", "edit_file"]
     static let maxArtifacts = 30
     static let maxVersions = 20
@@ -318,6 +326,8 @@ struct ArtifactDraft: Equatable {
 /// The artifacts of one chat: state + local file, plus in-memory editor state the panel needs.
 @Observable
 final class ArtifactBook {
+    // Session-only. Never restore permission to control a plan from disk.
+    var controlledPlans: Set<String> = []
     private(set) var state = ArtifactState()
     /// Unsaved editor text per path (`base` is what editing started from, for the conflict check).
     var drafts: [String: ArtifactDraft] = [:]
@@ -369,7 +379,7 @@ final class ArtifactBook {
         guard self.key != key else { return }
         if self.key != nil {
             // A different chat now: start clean rather than carrying the old one's artifacts over.
-            state = ArtifactState(); drafts = [:]; viewing = [:]; editing = []; dotted = []; offline = []
+            controlledPlans = []; state = ArtifactState(); drafts = [:]; viewing = [:]; editing = []; dotted = []; offline = []
         }
         self.key = key
         let url = Self.fileURL(machineID: machineID, key: key)
@@ -416,6 +426,14 @@ final class ArtifactBook {
         state = ArtifactLogic.recordSave(state, path: path, text: text, now: Date().timeIntervalSince1970, id: "phone-\(UUID().uuidString)")
         drafts[path] = nil
         persist()
+    }
+
+    /// A plan Hermes pinned on the machine (plans/PINNED), added without a tool call. True when it's new.
+    @discardableResult
+    func pin(_ path: String) -> Bool {
+        let (next, added) = ArtifactLogic.pin(state, path: path, now: Date().timeIntervalSince1970)
+        if added { state = next; persist() }
+        return added
     }
 
     func select(_ path: String, expand: Bool = true) {

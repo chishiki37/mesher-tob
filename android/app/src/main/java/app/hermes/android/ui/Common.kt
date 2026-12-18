@@ -216,7 +216,7 @@ fun Field(
 }
 
 @Composable
-fun SearchBar(query: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+fun SearchBar(query: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, docked:Boolean=false) {
     OutlinedTextField(
         value = query, onValueChange = onChange, singleLine = true,
         placeholder = { Text(placeholder, color = Theme.textTertiary) },
@@ -226,8 +226,8 @@ fun SearchBar(query: String, onChange: (String) -> Unit, placeholder: String, mo
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
             focusedContainerColor = Theme.surface, unfocusedContainerColor = Theme.surface, cursorColor = Theme.textPrimary),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(if (docked) 32.dp else 12.dp),
+        modifier = if (docked) modifier.fillMaxWidth() else modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     )
 }
 

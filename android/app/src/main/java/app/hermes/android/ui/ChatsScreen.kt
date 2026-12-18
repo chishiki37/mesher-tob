@@ -53,7 +53,7 @@ import java.util.Calendar
 /** The Chats tab: every ordinary conversation across all machines and bots, newest first. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen() {
+fun ChatsScreen(openMenu: () -> Unit) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -77,8 +77,7 @@ fun ChatsScreen() {
     val sections = remember(filtered) { bucket(filtered) }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("Chats", actions = {
-            IconButton({ Nav.push("settings") { SettingsScreen() } }) { Icon(Icons.Default.Settings, "Settings", tint = Theme.textPrimary) }
+        TopBar("Chats", titleContent={ MenuTitle("Chats",openMenu) }, actions = {
             IconButton({ newChat() }, enabled = AppStore.allBots.isNotEmpty()) { Icon(Icons.Default.Edit, "New chat", tint = Theme.textPrimary) }
         })
         SearchBar(query, { query = it }, "Search chats")
@@ -150,7 +149,7 @@ private fun bucket(items: List<ChatListItem>): List<Pair<String, List<ChatListIt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatListRow(item: ChatListItem, showMachine: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+fun ChatListRow(item: ChatListItem, showMachine: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
         BotAvatar(item.bot, 36.dp)
         Spacer(Modifier.width(12.dp))

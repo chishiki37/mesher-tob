@@ -11,6 +11,7 @@ import app.hermes.android.model.ArtifactKind
 import app.hermes.android.model.ArtifactLogic
 import app.hermes.android.model.ArtifactState
 import app.hermes.android.model.ToolActivity
+import app.hermes.android.model.pin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -24,6 +25,8 @@ data class ArtifactDraft(val base: String, val text: String) {
 
 /** The artifacts of one chat: state + local file, plus the in-memory editor state the panel needs. */
 class ArtifactBook() {
+    // Session-only. Never restore permission to control a plan from disk.
+    var controlledPlans by mutableStateOf<Set<String>>(emptySet())
     var state by mutableStateOf(ArtifactState())
         private set
     val drafts = mutableStateMapOf<String, ArtifactDraft>()
@@ -62,7 +65,7 @@ class ArtifactBook() {
         if (this.key == key) return
         if (this.key != null) {
             // A different chat now: start clean rather than carrying the old one's artifacts over.
-            state = ArtifactState(); drafts.clear(); viewing.clear(); editing.clear(); dotted.clear(); offline.clear()
+            controlledPlans = emptySet(); state = ArtifactState(); drafts.clear(); viewing.clear(); editing.clear(); dotted.clear(); offline.clear()
         }
         this.key = key
         val f = fileFor(machineID, key)
@@ -111,6 +114,13 @@ class ArtifactBook() {
         state = ArtifactLogic.recordSave(state, path, text, now(), "phone-" + UUID.randomUUID())
         drafts.remove(path)
         persist()
+    }
+
+    /** A plan Hermes pinned on the machine (plans/PINNED), added without a tool call. True when it's new. */
+    fun pin(path: String): Boolean {
+        val (next, added) = ArtifactLogic.pin(state, path, now())
+        if (added) { state = next; persist() }
+        return added
     }
 
     fun select(path: String, expand: Boolean = true) {

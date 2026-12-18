@@ -70,6 +70,7 @@ import app.hermes.android.model.Bot
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.BotChat
 import app.hermes.android.vm.Voice
+import app.hermes.android.vm.pulseDefault
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sin
@@ -126,6 +127,10 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Chat options", tint = Theme.textPrimary) }
                 DropdownMenu(menu, { menu = false }, containerColor = Theme.surface) {
+                    DropdownMenuItem({ Text("Follow-ups") }, {
+                        menu = false
+                        if (chat != null) chat.machine?.let { m -> Nav.push("follow-ups") { PulseScreen(chat,m) } }
+                    })
                     DropdownMenuItem({ Text("Routines") }, { menu = false; Nav.push("routines") { RoutinesScreen(current) } },
                         leadingIcon = { Icon(Icons.Default.Schedule, null) })
                     DropdownMenuItem({ Text("Chats with ${current.displayName}") }, { menu = false; Nav.push("side-chats") { SideChatsScreen(current) } },
@@ -175,11 +180,12 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         chat.bannerError?.let { BannerView(it, "Dismiss") { chat.bannerError = null } }
         Voice.error?.let { BannerView(it, "OK") { Voice.error = null } }
-        chat.pendingApproval?.let { a ->
-            if (a.isPaymentFill) PaymentConfirmCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
-            else ApprovalCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
+        chat.machine?.let { machine ->
+            chat.attentionItem?.let { item ->
+                androidx.compose.runtime.key(item.id) { AttentionCard(machine, item) }
+                ErrorText(machine.attentionError)
+            }
         }
-        chat.pendingClarify?.let { c -> ClarifyCard(c) { ans -> AppScope.launch { chat.answerClarify(ans) } } }
         chat.statusLine?.let { s ->
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spinner(12.dp); Spacer(Modifier.width(8.dp))
@@ -187,7 +193,7 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
             }
         }
         if (Voice.conversationMode) VoiceConversationBar { AppScope.launch { chat.toggleConversation() } }
-        else Composer(chat) { Nav.push("model-picker") { ModelPickerScreen(bot) { chat.modelLabel = it } } }
+        else Composer(chat) { Nav.push("model-picker") { ModelPickerScreen(bot, chat) } }
     }
 }
 

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fullscreen
@@ -68,6 +69,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.hermes.android.model.PlanParser
+import app.hermes.android.model.PlanState
+import app.hermes.android.model.PlanStep
 import app.hermes.android.core.Haptics
 import app.hermes.android.model.Artifact
 import app.hermes.android.model.ArtifactKind
@@ -131,6 +135,25 @@ fun ArtifactCard(ref: ArtifactRef) {
 fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
     if (book.isEmpty || source == null) return
     val art = book.selected ?: return
+    // A selected plan file is re-read every few seconds while it's live (30 s otherwise), so the checklist,
+    // spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
+    LaunchedEffect(art.path, source.machine.cacheID) {
+        val account = source.machine.cacheID
+        while (source.machine.cacheID == account) {
+            val a = book.selected ?: break
+            if (a.kind != ArtifactKind.MARKDOWN) break
+            val c = a.latestContent
+            val plan = c?.let { PlanParser.parse(it) }
+            if (c != null && plan == null) break
+            delay(if (plan?.isLive == false) 30_000L else 6_000L)
+            if (book.selected?.path != a.path || book.isDirty(a.path) || book.editing[a.path] == true) continue
+            try {
+                if (!source.machine.isConnected || source.machine.cacheID != account) continue
+                val f = source.readText(a.path)
+                if (!f.binary && source.machine.cacheID == account && book.selected?.latestContent == c) book.recordRead(a.path, f.text, f.truncated)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+    }
     Column(Modifier.fillMaxWidth().background(Theme.surface)) {
         if (book.expanded) {
             ArtifactPane(book, source, fullScreen = false,
@@ -140,10 +163,12 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
         } else {
             Row(Modifier.fillMaxWidth().height(44.dp).clickable { Haptics.tap(); book.setExpanded(true) }.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(art.kind.kindIcon, null, tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
+                val plan = art.latestContent?.let { PlanParser.parse(it) }
+                Icon(if (plan != null) Icons.Default.Checklist else art.kind.kindIcon, null, tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(art.name, color = Theme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                Text(plan?.title ?: art.name, color = Theme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (plan != null) { Spacer(Modifier.width(8.dp)); PlanBarSummary(plan) }
                 if (book.artifacts.size > 1) {
                     Spacer(Modifier.width(6.dp))
                     Text("· " + book.artifacts.size + " files", color = Theme.textTertiary, fontSize = 12.sp)
@@ -225,7 +250,8 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
     suspend fun save(force: Boolean) {
         val a = book.selected ?: return
         val d = book.drafts[a.path] ?: return
-        if (!d.dirty || a.truncated || saving) return
+        if (!d.dirty || a.truncated || saving || PlanParser.isPlan(d.base) ||
+            PlanParser.isPlan(d.text) || a.path in book.controlledPlans) return
         saving = true
         try {
             if (!force) {
@@ -245,6 +271,53 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
             saving = false
         }
     }
+
+    var planBusy by remember { mutableStateOf(false) }
+
+    /** Pause / resume / stop / approve on a plan: re-read the file, make the one line edit, write it back. */
+    val expected = art.latestContent.orEmpty()
+    val canControl = latest && !art.truncated && art.path in book.controlledPlans &&
+        source.machine.isConnected && PlanParser.compatible(expected, art.path)
+    suspend fun editPlan(path: String, reason: String, change: (String) -> String?) {
+        if (planBusy) return
+        planBusy = true
+        try {
+            val m = source.machine
+            val epoch = m.planEpoch
+            check(canControl && app.hermes.android.core.DeviceAuth.authenticate("Confirm plan action", reason)) {
+                "Plan unchanged. Device authentication required."
+            }
+            if (epoch != m.planEpoch || path !in m.pinnedPlans(source.profile)) {
+                book.controlledPlans = book.controlledPlans - path
+                error("The plan is no longer available for control.")
+            }
+            val f = source.readText(path)
+            check(epoch == m.planEpoch && m.isConnected && f.path == path &&
+                !f.binary && !f.truncated && f.text == expected &&
+                book.selected?.path == path && !book.isDirty(path) && PlanParser.compatible(f.text, path)) {
+                "Plan changed or unavailable. Refresh and review it again."
+            }
+            val next = change(f.text)
+            if (next != null && next != f.text) {
+                source.writeText(path, next)
+                if (epoch != m.planEpoch) return
+                book.recordRead(path, next, false)
+                Haptics.success()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Haptics.warning()
+            toast = (e.message ?: "Couldn't update the plan.") to true
+        } finally {
+            planBusy = false
+        }
+    }
+    val planSetState: ((PlanState) -> Unit)? =
+        if (canControl) ({ st: PlanState -> scope.launch { editPlan(art.path, "Set " + art.name + " to " + st.raw) { PlanParser.setState(it, st) } }; Unit }) else null
+    val planApprove: ((PlanStep) -> Unit)? =
+        if (canControl && PlanParser.parse(expected)?.state == PlanState.ACTIVE)
+            ({ s: PlanStep -> scope.launch { editPlan(art.path, "Approve " + art.name + " " + s.id + " " + s.title.take(80)) { PlanParser.approve(it, s.id) } }; Unit }) else null
 
     fun setEditing(on: Boolean) {
         if (on) {
@@ -302,7 +375,7 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Segmented(if (art.kind == ArtifactKind.HTML) listOf("App", "Source") else listOf("Preview", "Edit"),
+                if (art.path !in book.controlledPlans && !PlanParser.isPlan(expected)) Segmented(if (art.kind == ArtifactKind.HTML) listOf("App", "Source") else listOf("Preview", "Edit"),
                     if (editing) 1 else 0) { setEditing(it == 1) }
                 if (dirty) {
                     IconButton({ confirmDiscard = true }, modifier = Modifier.size(36.dp)) {
@@ -336,6 +409,10 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
                     }
                     text != null && art.kind == ArtifactKind.HTML -> SandboxedHtml(text, Modifier.fillMaxSize())
                     text != null && text.isBlank() -> Text("This file is empty.", color = Theme.textTertiary, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+                    text != null && art.kind == ArtifactKind.MARKDOWN && PlanParser.parse(text) != null ->
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                            PlanChecklist(PlanParser.parse(text)!!, onSetState = planSetState, onApprove = planApprove, busy = planBusy)
+                        }
                     text != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                         Column(Modifier.widthIn(max = Theme.maxContentWidth).fillMaxWidth().padding(16.dp)) { MarkdownText(text) }
                     }

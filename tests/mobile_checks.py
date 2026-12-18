@@ -10,6 +10,148 @@ ios = Path("ios/Hermes")
 
 
 class MobileChecks(unittest.TestCase):
+    def test_pulse_scope_and_delivery(self):
+        for path in (ios / "App/Pulse.swift", android / "vm/Pulse.kt"):
+            code = path.read_text()
+            schedule = code.split("func pulseSchedule(" if path.suffix == ".swift" else "fun Machine.pulseSchedule(")[-1]
+            self.assertIn("DeviceAuth.authenticate", schedule)
+            self.assertIn("planEpoch", schedule)
+            self.assertIn('"local"', schedule)
+            self.assertIn('"bot-chat:" + name', code)
+            self.assertIn("pulseDefault",code)
+            self.assertIn("appliedDelivery",schedule)
+            self.assertIn("effectiveLocal",code)
+            self.assertIn("pulseDestination(p) == delivery",schedule)
+            self.assertIn('result["deliver"]',schedule)
+            self.assertIn("enabled_toolsets", schedule)
+            self.assertIn("cron/output/", code)
+            self.assertIn("## Response", code)
+            self.assertIn("f.truncated" if path.suffix == ".kt" else "file.truncated",code)
+            self.assertIn("api/fs/list",code)
+            self.assertNotIn("installSkill",code)
+            self.assertNotIn("prompt.submit",code)
+
+    def test_pulse_lifecycle(self):
+        for path in (ios / "App/Alerts.swift",android / "vm/Alerts.kt"):
+            source = path.read_text()
+            for hook in ("pulse.erase()", "pulse.reschedule(", "pulse.refresh("):
+                self.assertIn(hook,source)
+        for path in (ios / "App/Pulse.swift", android / "vm/Pulse.kt"):
+            code = path.read_text()
+            self.assertIn("digest(body)",code)
+            self.assertIn("seen",code)
+            self.assertIn("retired",code)
+            self.assertIn("audible(",code)
+        self.assertEqual(Path("ios/Hermes.xcodeproj/project.pbxproj").read_text().count("Pulse.swift in Sources"),2)
+
+    def test_build19_navigation(self):
+        for menu,chat,editor,home,settings in [
+            (ios/"App/WorkspaceMenu.swift",ios/"Views/BotChatView.swift",ios/"App/Pulse.swift",
+             ios/"Views/BotsHomeView.swift",ios/"Views/SettingsView.swift"),
+            (android/"ui/WorkspaceMenu.kt",android/"ui/BotChatScreen.kt",android/"ui/PulseScreen.kt",
+             android/"ui/BotsHome.kt",android/"ui/Settings.kt")]:
+            for label in ("Settings","Add device","SPACES","Create a space","space.id","space.symbol","Needs attention"):
+                self.assertIn(label,menu.read_text())
+            for token in ('"Pulse"', "SuggestionRail","PulseShortcuts","PulseHome","Morning Pulse"):
+                for f in (menu,chat,home):
+                    self.assertNotIn(token,f.read_text())
+            for token in ("Reading list","Latest","Change icon","Move to Library","Search this space","Save & start","local only"):
+                self.assertIn(token,editor.read_text())
+            for token in ("Daily briefing","07:30","pulseDefault"):
+                self.assertIn(token,settings.read_text())
+        self.assertEqual(Path("ios/Hermes.xcodeproj/project.pbxproj").read_text().count("WorkspaceMenu.swift in Sources"),2)
+
+    def test_home_search_and_capabilities(self):
+        for file in (ios/"Views/BotsHomeView.swift",android/"ui/BotsHome.kt"):
+            src=file.read_text()
+            for key in ("CapabilitiesButton","Search","pulseDefault","homeBots","cachedChats","isSignedIn","visible","openSpace" if file.suffix==".swift" else "showHub","Organize bots"):
+                self.assertIn(key,src)
+            self.assertNotIn("Good morning",src)
+            self.assertNotIn("prompt.submit",src)
+
+    def test_compact_bot_rows(self):
+        for file,loop,avatar,badge in [
+            (ios/"Views/BotsHomeView.swift","ForEach(machine.homeBots)","BotAvatar(bot: bot, size: 52)",".topTrailing"),
+            (android/"ui/BotsHome.kt","for (bot in machine.homeBots)","BotAvatar(bot, 52.dp)","Alignment.TopEnd")]:
+            src=file.read_text()
+            for token in (loop,avatar,badge,"isDefault || favorite","Default bot","machine.pulseDefault?.id == bot.id"):
+                self.assertIn(token,src)
+            self.assertNotIn("featured",src)
+            self.assertNotIn("96.dp",src)
+            self.assertNotIn("size:96",src)
+
+    def test_generate_now(self):
+        for ui,model,chat in [(ios/"App/Pulse.swift",ios/"App/Pulse.swift",ios/"ViewModels/BotChat.swift"),
+                              (android/"ui/PulseScreen.kt",android/"vm/Pulse.kt",android/"vm/BotChat.kt")]:
+            for key in ("This space is empty","Generate now","Add interests","No matches","isSideChat","generateSpace","store.recover"):
+                self.assertIn(key,ui.read_text())
+            self.assertNotIn("when Hermes returns a matching section",ui.read_text())
+            for key in ("oneTimePrompt","pendingSession","generatedAfter","generatedFor","errorText","isStreaming"):
+                self.assertIn(key,model.read_text())
+            for key in ("saveSpaceReply","spaceRequest","response_reused","interrupted","cacheID","oneTimePrompt"):
+                self.assertIn(key,chat.read_text())
+            self.assertNotIn("pulseSchedule",chat.read_text())
+            self.assertNotIn("api/cron/jobs",chat.read_text())
+
+    def test_space_research(self):
+        for ui,model,chat in [(ios/"App/Pulse.swift",ios/"App/Pulse.swift",ios/"ViewModels/BotChat.swift"),
+                              (android/"ui/PulseScreen.kt",android/"vm/Pulse.kt",android/"vm/BotChat.kt")]:
+            for token in ("Generate again","Open generation chat","MarkdownText","Generate now always requests public research"):
+                self.assertIn(token,ui.read_text())
+            self.assertIn("let web = true" if ui.suffix==".swift" else "target.generateSpace(space,true)",ui.read_text())
+            prompt=model.read_text()
+            for token in ("Actively search the public web","interest feed","first edition","Markdown source link","Do not access private accounts","If public web tools are unavailable","matchesGenerationPrompt"):
+                self.assertIn(token,prompt)
+            self.assertIn("request.session" if chat.suffix==".swift" else "req.session",chat.read_text())
+            self.assertIn("Save & start",ui.read_text())
+
+    def test_space_storage(self):
+        for model in [ios/"App/Pulse.swift",android/"vm/Pulse.kt"]:
+            code=model.read_text()
+            for field in ("archived","saved","icon","visible","07:30","## followed by"):
+                self.assertIn(field,code)
+            summary=next(line for line in code.splitlines() if "summary" in line and "Interests" in line)
+            for field in ("archived","saved","icon"):
+                self.assertNotIn(field,summary)
+
+    def test_spaces_parity(self):
+        for path in (ios / "App/Pulse.swift", android / "ui/PulseScreen.kt"):
+            code = path.read_text()
+            for label in ("Current space" if path.suffix == ".swift" else "Create space", "More like this",
+                          "Stop tracking","Unapplied changes","Allow public web research","Include in daily briefing",
+                          "Mark complete","Listen to briefing","Correct details","Snooze one day"):
+                self.assertIn(label,code)
+            self.assertIn("chat.draft",code)
+            self.assertNotIn("chat.send(",code)
+
+    def test_plan_controls_are_authenticated_and_revalidated(self):
+        for view in (ios / "Views/ArtifactViews.swift", android / "ui/ArtifactViews.kt"):
+            edit = view.read_text().split("editPlan(", 1)[-1]
+            auth = edit.index("DeviceAuth.authenticate")
+            pinned = edit.index("pinnedPlans(", auth)
+            read = edit.index("source.readText(path)", pinned)
+            write = edit.index("source.writeText(path, next)", read)
+            for check in ("epoch", "isConnected", "f.binary", "f.truncated", "f.path", "expected", "PlanParser.compatible"):
+                self.assertIn(check, edit[read:write])
+            self.assertNotIn("approval.respond", edit[:write])
+
+    def test_plan_profile_checks(self):
+        for machine in (ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"):
+            section = machine.read_text().split("pinnedPlans(", 1)[1].split("installedSkills(", 1)[0]
+            for check in ("isConnected", "/plans/PINNED", "f.binary", "f.truncated", "PlanParser.pinned",
+                          "describe(bot)", '"plan-mode"', '"enabled"', "== true"):
+                self.assertIn(check, section)
+
+    def test_plan_source_integration(self):
+        project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
+        for name in ("Plans.swift", "PlanViews.swift"):
+            self.assertEqual(project.count(name + " in Sources"), 2)
+        for model in (ios / "Models/Plans.swift", android / "model/Plans.kt"):
+            source = model.read_text()
+            self.assertNotIn("mazin", source.lower())
+            for token in ("<!-- hermes-plan v1 -->", "subagent:", "needs-approval", "authenticated mobile app"):
+                self.assertIn(token, source)
+
     def test_backup_exclusions(self):
         manifest = ET.parse(app / "AndroidManifest.xml").find("application")
         ns = "{http://schemas.android.com/apk/res/android}"
@@ -86,6 +228,64 @@ class MobileChecks(unittest.TestCase):
             self.assertIn("Already added", source)
             self.assertLess(source.index(guard), source.index(call))
             self.assertIn("installedByBot", source.split(guard)[1].split(call)[0])
+
+    def test_session_only_models(self):
+        for path in [ios / "ViewModels/BotChat.swift", android / "vm/BotChat.kt"]:
+            method = path.read_text().split(" switchModel(", 1)[1].split("    private ", 1)[0]
+            for token in ['"config.set"', '"session_id"', '"scope"', '--session', '"reset"', '"confirm_expensive_model"', '"confirm_required"']:
+                self.assertIn(token, method)
+            self.assertNotIn("configure(", method)
+            self.assertNotIn("--global", method)
+
+    def test_shared_attention_queue(self):
+        for root, ext in [(ios / "ViewModels", ".swift"), (android / "vm", ".kt")]:
+            machine = (root / ("Machine" + ext)).read_text()
+            chat = (root / ("BotChat" + ext)).read_text()
+            router = (root / ("AppStore" + ext)).read_text()
+            self.assertIn("machine.catchUp()", router)
+            refresh = (ios / "App/Alerts.swift" if ext == ".swift" else android / "vm/Alerts.kt").read_text()
+            self.assertIn("refreshApprovals()", refresh.split("catchUp()",1)[1])
+            self.assertIn("m.track(req.method", router)
+            self.assertIn("SecureRequest.methods", router)
+            self.assertIn("attentionItem", chat)
+            for token in ["approval.pending", "clarify.respond", "approval.respond", "item.deadline", "item.pid", "item.generation", "item.sid", "item.profile"]:
+                self.assertIn(token, machine)
+            self.assertNotIn("approval.respond", chat)
+
+    def test_read_only_notification_probe(self):
+        for path in [ios / "Views/SettingsView.swift", android / "vm/Machine.kt"]:
+            probe = path.read_text().split("hermes-mobile-app-connector/pair", 1)[1][:500]
+            self.assertIn("get", probe.lower())
+            self.assertNotIn("post", probe.lower())
+            self.assertNotIn("install_key", probe)
+
+    def test_document_navigation_revokes_approval(self):
+        agent = (ios / "Views/BrowserAgent.swift").read_text()
+        self.assertIn("approvedRevision == model.pageRevision", agent)
+        self.assertIn("didStartProvisionalNavigation", (ios / "Views/BrowserView.swift").read_text())
+        browser = (android / "ui/ChatBrowser.kt").read_text()
+        self.assertIn("state.stop()", browser.split("onPageStarted", 1)[1].split("onPageFinished", 1)[0])
+
+    def test_notifications_and_link_routing(self):
+        manifest = ET.parse(app / "AndroidManifest.xml")
+        key = "{http://schemas.android.com/apk/res/android}"
+        self.assertTrue(any(x.get(key+"name")=="android.permission.POST_NOTIFICATIONS" for x in manifest.findall("uses-permission")))
+        service = next(x for x in manifest.findall("application/service") if x.get(key+"name").endswith(".PushService"))
+        self.assertEqual(service.get(key+"exported"),"false")
+        info = plistlib.loads((ios / "Info.plist").read_bytes())
+        self.assertIn("remote-notification", info["UIBackgroundModes"])
+        self.assertIn("Alerts.swift in Sources",Path("ios/Hermes.xcodeproj/project.pbxproj").read_text())
+        for path in [ios / "App/Alerts.swift", android / "vm/Alerts.kt"]:
+            source = path.read_text()
+            for expected in ["canonicalResolvedID", "cachedChats", "resolveAlert", "binding", "thread", "refreshApprovals()", "refreshChats()"]:
+                self.assertIn(expected,source)
+            for forbidden in ["preview_key", "install_key", "approval.respond", "session.create"]:
+                self.assertNotIn(forbidden,source)
+
+    def test_signout_removes_alerts(self):
+        for path in [ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"]:
+            logout = path.read_text().split(" signOut() {",1)[1].split("\n    }",1)[0]
+            self.assertLess(logout.index("alerts.erase()"), logout.index("cacheID ="))
 
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()

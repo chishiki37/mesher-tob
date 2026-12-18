@@ -146,6 +146,7 @@ fun BrowserWindow(state: ChatBrowser, send: ((String) -> Unit)? = null) {
                     webUrl(request.url.toString()) == null
                 override fun onPageStarted(v: WebView, url: String?, favicon: Bitmap?) {
                     navigation++
+                    if (!state.busy && (state.pending.isNotEmpty() || state.results.isNotEmpty())) state.stop()
                     page = url.orEmpty()
                     loading = true
                 }
@@ -220,7 +221,7 @@ fun BrowserWindow(state: ChatBrowser, send: ((String) -> Unit)? = null) {
                     Row {
                         TextButton({ close() }) { Text("Cancel") }
                         TextButton(onClick = {
-                            if (revision == state.revision && currentPage == navigation && state.enabled && !state.busy) {
+                            if (!loading && revision == state.revision && currentPage == navigation && state.enabled && !state.busy) {
                                 when {
                                     limit -> state.continueRun()
                                     action == null -> {
