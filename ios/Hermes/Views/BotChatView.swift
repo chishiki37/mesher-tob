@@ -157,7 +157,10 @@ struct BotChatView: View {
             }
             if let m = chat.machine, let item = chat.attentionItem {
                 AttentionCard(machine: m, item: item).id(item.id)
-                if let error = m.attentionError { Text(error).foregroundStyle(Theme.danger) }
+                if m.attentionErrorID == item.id, let error = m.attentionError {
+                    Text(error).font(.footnote).foregroundStyle(Theme.danger)
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let ask = chat.browser.ask {
                 BrowserAskCard(ask: ask, onAllow: { chat.browser.allow() }, onDismiss: { chat.browser.dismissAsk() })

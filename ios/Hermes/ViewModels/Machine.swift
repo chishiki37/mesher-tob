@@ -41,6 +41,7 @@ final class Machine: Identifiable {
     var alerts: MachineAlerts
     var attention: [AttentionItem] = []
     var attentionError: String?
+    var attentionErrorID: UUID?
     var sending: Set<UUID> = []
     var checkingApprovals = false
     var favorites: Set<String> = []
@@ -866,29 +867,57 @@ extension Machine {
     }
 
     func respond(_ item: AttentionItem, choice: String? = nil, answers: [String: String]? = nil) async {
-        if item.approval != nil && item.approval?.isPaymentFill != true && choice != "deny" {
-            guard await DeviceAuth.authenticate("Confirm this approval") else { attentionError = "Authentication required."; return }
-        }
         guard isConnected, attention.contains(where: { $0.id == item.id }), item.deadline > Date(),
               sending.insert(item.id).inserted else { return }
         defer { sending.remove(item.id) }
-        attentionError = nil
         let epoch = sessionEpoch
+        attentionErrorID = item.id
+        attentionError = nil
+        if gateway.canonical && item.rpc == nil && item.generation == nil {
+            attentionError = "Reopen this chat to load the current request. No decision was sent."
+            return
+        }
+        if item.approval != nil && item.approval?.isPaymentFill != true && choice != "deny" {
+            guard await DeviceAuth.authenticate("Confirm this approval") else {
+                if epoch == sessionEpoch && attentionErrorID == item.id { attentionError = "Authentication required." }
+                return
+            }
+        }
+        guard epoch == sessionEpoch, isConnected, attention.contains(where: { $0.id == item.id }),
+              item.deadline > Date() else { return }
         do {
             if let rpc = item.rpc {
                 if let choice { gateway.respond(to: rpc, result: ["choice": choice]) }
                 else { gateway.respond(to: rpc, result: ["answers": answers ?? [:], "outcome": "submitted"]) }
             } else {
-                var params: [String: Any] = ["session_id": item.sid, "prompt_id": item.pid, "request_id": item.pid]
+                // The authority routes profile before checking the exact prompt fields.
+                var params: [String: Any] = ["session_id": item.sid, "prompt_id": item.pid]
+                if !gateway.canonical { params["request_id"] = item.pid }
                 if let profile = item.profile { params["profile"] = profile }
                 if let gen = item.generation { params["execution_generation"] = gen }
                 if let choice { params["choice"] = choice } else { params["answer"] = answers?.values.first ?? "" }
                 let res = try await gateway.request(choice == nil ? "clarify.respond" : "approval.respond", params)
-                if res["resolved"]?.bool == false { attentionError = "This request is no longer pending." }
+                guard epoch == sessionEpoch else { return }
+                if res["resolved"]?.bool == false && attentionErrorID == item.id {
+                    attentionError = "This request is no longer pending."
+                }
             }
             attention.removeAll { $0.id == item.id }
         } catch {
-            if epoch == sessionEpoch { attentionError = "Could not send the response. Check your connection and retry." }
+            guard epoch == sessionEpoch, attentionErrorID == item.id else { return }
+            let rpc = error as? GatewayClient.RPCError
+            if rpc?.isAuth == true {
+                attentionError = "Hermes requires sign-in. Reconnect this device and review the request."
+            } else if let rpc, rpc.code != -2 && rpc.code != -3 {
+                let reason = rpc.message.lowercased()
+                if reason.contains("invalid_params") || rpc.code == -32602 {
+                    attentionError = "Hermes rejected the response format (\(rpc.code)). Check gateway compatibility."
+                } else {
+                    attentionError = "Hermes rejected the response (\(rpc.code)). Reopen the chat to check what’s pending."
+                }
+            } else {
+                attentionError = "Delivery unconfirmed. Check the chat and task status before responding again."
+            }
         }
     }
 }

@@ -566,7 +566,9 @@ struct PulseView: View {
         }
     }
     var body: some View {
-        NavigationStack {
+        NavigationStack { pulsePageWithDialogs }
+    }
+    private var pulsePageContent: some View {
             Group {
                 if page == .reader {
                     List { readerSection }
@@ -582,6 +584,9 @@ struct PulseView: View {
                     Form { editorContent }
                 }
             }.id(page)
+    }
+    private var pulsePageWithToolbar: some View {
+        pulsePageContent
             .onChange(of:page) { _,next in
                 if next == .reader { navigation?.select(bot,spaceID) }
             }
@@ -606,6 +611,9 @@ struct PulseView: View {
                     }
                 }
             }
+    }
+    private var pulsePageWithDialogs: some View {
+        pulsePageWithToolbar
             .confirmationDialog(space.symbol+" "+space.name,isPresented:$options,titleVisibility:.visible) {
                 Button("Rename or edit interests") { page = .detail }
                 Button("Change icon") { pickingIcon = true }
@@ -632,7 +640,6 @@ struct PulseView: View {
                 Button("Cancel",role:.cancel) {}
             } message: { Text("Scheduled content stays active until you apply changes in Settings.") }
             .task { await loadPage() }
-        }
     }
     /// Keep selection and asynchronous work out of the SwiftUI modifier's
     /// type-checking context. Explicit Space requests still override follow-ups.

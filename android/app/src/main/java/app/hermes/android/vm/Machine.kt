@@ -806,6 +806,7 @@ class Machine(saved: SavedMachine) {
     )
     var attention by mutableStateOf<List<AttentionItem>>(emptyList())
     var attentionError by mutableStateOf<String?>(null)
+    var attentionErrorID by mutableStateOf<String?>(null)
     var sending by mutableStateOf(emptySet<String>())
     private var checkingApprovals = false
 
@@ -867,30 +868,48 @@ class Machine(saved: SavedMachine) {
     }
 
     suspend fun respond(item: AttentionItem, choice: String? = null, answers: Map<String, String>? = null) {
-        if (item.approval != null && !item.approval.isPaymentFill && choice != "deny" &&
-            !app.hermes.android.core.DeviceAuth.authenticate("Confirm this approval")) {
-            attentionError = "Authentication required."
-            return
-        }
         if (!isConnected || item !in attention || item.deadline <= System.currentTimeMillis() || item.id in sending) return
         sending = sending + item.id
+        attentionErrorID = item.id
         attentionError = null
         val epoch = sessionEpoch
         try {
+            if (gateway.canonical && item.rpc == null && item.generation == null) {
+                attentionError = "Reopen this chat to load the current request. No decision was sent."
+                return
+            }
+            if (item.approval != null && !item.approval.isPaymentFill && choice != "deny" &&
+                !app.hermes.android.core.DeviceAuth.authenticate("Confirm this approval")) {
+                if (epoch == sessionEpoch && attentionErrorID == item.id) attentionError = "Authentication required."
+                return
+            }
+            if (epoch != sessionEpoch || !isConnected || item !in attention || item.deadline <= System.currentTimeMillis()) return
             if (item.rpc != null) {
                 if (choice != null) gateway.respond(item.rpc, mapOf("choice" to choice))
                 else gateway.respond(item.rpc, mapOf("answers" to answers.orEmpty(), "outcome" to "submitted"))
             } else {
-                val params = mutableMapOf<String, Any?>("session_id" to item.sid, "prompt_id" to item.pid, "request_id" to item.pid)
+                // The authority routes profile before checking the exact prompt fields.
+                val params = mutableMapOf<String, Any?>("session_id" to item.sid, "prompt_id" to item.pid)
+                if (!gateway.canonical) params["request_id"] = item.pid
                 item.profile?.let { params["profile"] = it }
                 item.generation?.let { params["execution_generation"] = it }
                 if (choice != null) params["choice"] = choice else params["answer"] = answers?.values?.firstOrNull().orEmpty()
                 val result = gateway.request(if (choice == null) "clarify.respond" else "approval.respond", params)
-                if (result["resolved"].bool == false) attentionError = "This request is no longer pending."
+                if (epoch != sessionEpoch) return
+                if (result["resolved"].bool == false && attentionErrorID == item.id) attentionError = "This request is no longer pending."
             }
             attention = attention - item
         } catch (e: Exception) {
-            if (epoch == sessionEpoch) attentionError = "Could not send the response. Check your connection and retry."
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (epoch != sessionEpoch || attentionErrorID != item.id) return
+            attentionError = when {
+                e is RpcError && e.isAuth -> "Hermes requires sign-in. Reconnect this device and review the request."
+                e is RpcError && (e.code == -32602 || e.message.orEmpty().contains("invalid_params", true)) ->
+                    "Hermes rejected the response format (${e.code}). Check gateway compatibility."
+                e is RpcError && e.code != -2 && e.code != -3 ->
+                    "Hermes rejected the response (${e.code}). Reopen the chat to check what’s pending."
+                else -> "Delivery unconfirmed. Check the chat and task status before responding again."
+            }
         } finally { sending = sending - item.id }
     }
 

@@ -66,24 +66,7 @@ struct WorkspaceMenu: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
         }.buttonStyle(.plain)
     }
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment:.leading) {
-                Color.black.opacity(0.30).ignoresSafeArea().onTapGesture { choose(.close) }
-                VStack(alignment:.leading,spacing:8) {
-                    HStack {
-                        Text("Hermes").font(.title.bold())
-                        Spacer()
-                        Button { choose(.close) } label: { Image(systemName:"xmark").frame(width:44,height:44).floatingSurface(Circle()) }.accessibilityLabel("Close menu")
-                    }.padding(.leading,14)
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:3) {
-                            row("Bots","person.2",.bots,selected:current == nil && active == .bots)
-                            row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
-                            row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
-                            row("Capabilities","square.grid.2x2",.capabilities)
-                            Divider().padding(.vertical,10)
-                            Text("SPACES").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading,14)
+    private var workspaceSpaceRows: some View {
                             ForEach(store.machines.filter(\.isSignedIn)) { device in
                                 ForEach(device.bots) { bot in
                                     if let profile = device.alerts.pulse.profiles[bot.name] {
@@ -108,6 +91,26 @@ struct WorkspaceMenu: View {
                                     }
                                 }
                             }
+    }
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment:.leading) {
+                Color.black.opacity(0.30).ignoresSafeArea().onTapGesture { choose(.close) }
+                VStack(alignment:.leading,spacing:8) {
+                    HStack {
+                        Text("Hermes").font(.title.bold())
+                        Spacer()
+                        Button { choose(.close) } label: { Image(systemName:"xmark").frame(width:44,height:44).floatingSurface(Circle()) }.accessibilityLabel("Close menu")
+                    }.padding(.leading,14)
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:3) {
+                            row("Bots","person.2",.bots,selected:current == nil && active == .bots)
+                            row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
+                            row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
+                            row("Capabilities","square.grid.2x2",.capabilities)
+                            Divider().padding(.vertical,10)
+                            Text("SPACES").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading,14)
+                            workspaceSpaceRows
                             row("Create a space","plus.square",.hub(HubRequest(.spaces)))
                             Divider().padding(.vertical,10)
                             Text("DEVICES").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading,14)

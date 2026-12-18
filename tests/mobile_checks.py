@@ -357,6 +357,22 @@ class MobileChecks(unittest.TestCase):
             self.assertNotIn("configure(", method)
             self.assertNotIn("--global", method)
 
+    def test_authority_prompt_fields(self):
+        for f, legacy in [(ios/"ViewModels/Machine.swift", 'if !gateway.canonical'),
+                          (android/"vm/Machine.kt", 'if (!gateway.canonical)')]:
+            method=f.read_text().split("func respond(_ item:" if f.suffix==".swift" else "fun respond(item:",1)[1].split("companion object",1)[0]
+            fields=method.split("var params:" if f.suffix==".swift" else "val params =",1)[1].split("gateway.request(",1)[0]
+            import re
+            keys=set(re.findall(r'"([a-z_]+)"',fields))
+            self.assertEqual(keys,{"profile","session_id","prompt_id","execution_generation","choice","answer","request_id"})
+            self.assertEqual(fields.count('"request_id"'),1)
+            self.assertIn(legacy, next(line for line in fields.splitlines() if '"request_id"' in line))
+            self.assertLess(method.index("sending"), method.index("DeviceAuth.authenticate"))
+            self.assertLess(method.index("item.generation"),method.index("DeviceAuth.authenticate"))
+            self.assertEqual(method.count("gateway.request("),1)
+            self.assertIn("Delivery unconfirmed",method)
+            self.assertIn("invalid_params",method)
+
     def test_shared_attention_queue(self):
         for root, ext in [(ios / "ViewModels", ".swift"), (android / "vm", ".kt")]:
             machine = (root / ("Machine" + ext)).read_text()

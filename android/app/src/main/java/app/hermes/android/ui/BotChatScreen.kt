@@ -183,7 +183,7 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
         chat.machine?.let { machine ->
             chat.attentionItem?.let { item ->
                 androidx.compose.runtime.key(item.id) { AttentionCard(machine, item) }
-                ErrorText(machine.attentionError)
+                if (machine.attentionErrorID == item.id) ErrorText(machine.attentionError)
             }
         }
         chat.statusLine?.let { s ->

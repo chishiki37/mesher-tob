@@ -1,5 +1,9 @@
 # Changes
 
+## Build 29 · Approval responses
+
+- Send the expected approval and clarification fields to session-authority gateways. Preserve legacy replies, guard against duplicate submissions during authentication and clarify response errors. See [BUILD-29.md](BUILD-29.md).
+
 ## Build 28 · Shared control styling
 
 - Unify the home controls, drawer selection, navigation bars, search fields and chat composers. Keep the existing dock layout and iPhone keyboard dismissal. See [BUILD-28.md](BUILD-28.md).
