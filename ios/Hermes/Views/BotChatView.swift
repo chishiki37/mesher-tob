@@ -207,7 +207,7 @@ private struct VoiceConversationBar: View {
                 .frame(width: 44, height: 32)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(voice.isSpeaking ? "Speaking" : voice.isListening ? "Listening" : "Thinking")
+                Text(voice.isSpeaking ? "Speaking" : voice.isListening ? "Listening" : voice.isStarting ? "Starting microphone…" : "Thinking")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Text(voice.isListening && !voice.transcript.isEmpty ? voice.transcript : "Pause to send. Tap end to stop.")

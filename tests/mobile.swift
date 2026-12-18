@@ -71,6 +71,26 @@ precondition(pulse.feeds.count == 1 && pulse.prompt.contains("Prefer rail"))
 precondition(!pulse.prompt.contains("Hidden") && !pulse.prompt.contains("tickets"))
 precondition(pulse.audio.contains("Check tickets") && !pulse.audio.contains("Hidden goal"))
 precondition(trip.ready)
+
+// Initial Space selection preserves ready-before-unfinished priority and array order.
+var initialSelection = PulseProfile()
+var completed = PulseItem(spaceID:"completed", sid:"chat", side:false, topic:"Done", next:"", due:.distantPast)
+completed.done = true
+let unfinished = PulseItem(spaceID:"fallback", sid:"chat", side:false, topic:"Later", next:"", due:.distantFuture)
+let ready1 = PulseItem(spaceID:"ready-first", sid:"chat", side:false, topic:"Ready", next:"", due:.distantPast)
+let ready2 = PulseItem(spaceID:"ready-second", sid:"chat", side:false, topic:"Ready", next:"", due:.distantPast)
+let otherReady = PulseItem(spaceID:"other-ready", sid:"other", side:true, topic:"Other", next:"", due:.distantPast)
+initialSelection.items = [completed, otherReady, unfinished, ready1, ready2]
+precondition(initialSelection.initialSpaceID(forSession:"chat") == "ready-first")
+precondition(initialSelection.initialSpaceID(forSession:"other") == "other-ready")
+precondition(initialSelection.initialSpaceID(forSession:nil) == nil)
+precondition(initialSelection.initialSpaceID(forSession:"missing") == nil)
+initialSelection.items[3].muted = true
+precondition(initialSelection.initialSpaceID(forSession:"chat") == "ready-second")
+initialSelection.items[4].snooze = .distantFuture
+precondition(initialSelection.initialSpaceID(forSession:"chat") == "fallback")
+initialSelection.items = [completed]
+precondition(initialSelection.initialSpaceID(forSession:"chat") == nil)
 pulse.items[0].snooze = .distantFuture
 precondition(!pulse.items[0].ready && !pulse.audio.contains("Check tickets"))
 let prior = pulse.scheduleSignature

@@ -27,7 +27,8 @@ private fun PulseField(title: String, value: String, change: (String)->Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PulseScreen(chat: BotChat, m: Machine, start:String="Follow-ups", initialID:String?=null,
-                selectBot:((String)->Unit)?=null, openDraft:((String)->Unit)?=null) {
+                selectBot:((String)->Unit)?=null, openDraft:((String)->Unit)?=null,
+                spaceMenu:(()->Unit)?=null,route:Nav.SpacePage?=null) {
     var page by remember { mutableStateOf(start) }
     val bot = chat.bot
     val store = remember { m.alerts.pulse }
@@ -111,7 +112,13 @@ fun PulseScreen(chat: BotChat, m: Machine, start:String="Follow-ups", initialID:
     }
     androidx.activity.compose.BackHandler(enabled=busy) {}
     val scroll = rememberScrollState()
-    LaunchedEffect(page) { scroll.scrollTo(0) }
+    LaunchedEffect(page,spaceID) {
+        route?.reading = page=="Reader"
+        if (page=="Reader") route?.active = (bot.id to spaceID)
+        scroll.scrollTo(0)
+    }
+    val backToReader = route!=null && (page=="Space" || page=="Follow-ups")
+    androidx.activity.compose.BackHandler(enabled=backToReader && !busy && Nav.overlays.isEmpty()) { page="Reader" }
     if (options) ModalBottomSheet(onDismissRequest={ options=false }) {
         Column(Modifier.fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(space.symbol+" "+space.name,style=MaterialTheme.typography.headlineSmall)
@@ -133,8 +140,9 @@ fun PulseScreen(chat: BotChat, m: Machine, start:String="Follow-ups", initialID:
         confirmButton={ TextButton({
             deleting=false; change { it.copy(spaces=it.spaces-space) }; spaceID="general"; page="Spaces"
         }) { Text("Delete") } },dismissButton={ TextButton({ deleting=false }) { Text("Cancel") } })
-    OverlayScreen(when(page) { "Space" -> "Edit space"; "Reader" -> ""; "Spaces" -> "Create a space"; else -> page },
-        onClose={ if (!busy) Nav.pop() },actions={
+    OverlayScreen(when(page) { "Space" -> "Edit space"; "Reader" -> bot.displayName; "Spaces" -> "Create a space"; else -> page },
+        onClose={ if (!busy) { if (backToReader) page="Reader" else Nav.pop() } },
+        menuAction=if (page=="Reader") spaceMenu else null,actions={
             if (page=="Reader") TextButton({ options=true },enabled=!busy) { Text("•••") }
     }) {
         Column(Modifier.fillMaxWidth().verticalScroll(scroll).imePadding().padding(16.dp),

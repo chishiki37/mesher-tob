@@ -6,6 +6,8 @@ struct ChatsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
     let menu: () -> Void
+    let capabilities: () -> Void
+    let selectTab: (RootView.Tab) -> Void
     @State private var query = ""
     @State private var loading = false
     @State private var showNewChat = false
@@ -55,6 +57,10 @@ struct ChatsView: View {
                 .listRowSeparator(.hidden)
             }
 
+            if !items.isEmpty && filtered.isEmpty {
+                ContentUnavailableView.search(text:query)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             ForEach(sections) { section in
                 Section {
                     ForEach(section.items) { item in
@@ -82,7 +88,10 @@ struct ChatsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.background.ignoresSafeArea())
-        .searchable(text: $query, prompt: "Search chats")
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            HomeDock(query:$query, selected:.chats, placeholder:"Search chats", selectTab:selectTab, capabilities:capabilities)
+        }
         .refreshable { await load() }
         .overlay { if loading && items.isEmpty { ProgressView().tint(Theme.textSecondary) } }
         .navigationTitle("Chats")

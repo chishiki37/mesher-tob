@@ -118,8 +118,8 @@ struct RootView: View {
     private func choose(_ choice: WorkspaceChoice) {
         withAnimation(.snappy) { drawer = false }
         switch choice {
-        case .bots: tab = .bots
-        case .chats: tab = .chats
+        case .bots: hub = nil; tab = .bots
+        case .chats: hub = nil; tab = .chats
         case .settings: showSettings = true
         case .add: adding = true
         case .machine(let m): device = m
@@ -134,14 +134,37 @@ struct RootView: View {
     @State private var notificationInbox = false
 
     private var routedTabs: some View {
-        tabs
+        ZStack {
+            tabs.opacity(hub == nil ? 1 : 0).allowsHitTesting(hub == nil).accessibilityHidden(hub != nil)
+            if let request = hub {
+                PulseHub(request:request) { bot, text in
+                    hub = nil
+                    tab = .bots
+                    botsPath = [.bot(bot)]
+                    store.openBotChat(bot)
+                    if let c = store.chat, c.bot.id == bot.id {
+                        c.draft += (c.draft.isEmpty ? "" : "\n") + text
+                    }
+                }
+                .id(request.id)
+                .environment(\.spaceNavigation, SpaceNavigation(menu:menu,close:{ hub = nil },select:{ bot,id in
+                    guard hub?.id == request.id else { return }
+                    hub?.bot = bot
+                    hub?.spaceID = id
+                }))
+                .environment(\.openChatRoute, { route in
+                    hub = nil
+                    if tab == .bots { botsPath = [route] } else { chatsPath = [route] }
+                })
+            }
+        }
             .tint(Theme.textPrimary)
             .accessibilityHidden(drawer)
             .overlay(alignment:.leading) {
                 if drawer {
-                    WorkspaceMenu(active:tab, choose:choose)
+                    WorkspaceMenu(active:tab, current:hub, choose:choose)
                         .transition(.move(edge:.leading)).zIndex(2)
-                } else if (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty) {
+                } else if hub == nil && (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty) {
                     Color.clear.frame(width:16).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance:20).onEnded { value in
                             if value.translation.width > 45 && abs(value.translation.height) < value.translation.width { menu() }
@@ -154,21 +177,6 @@ struct RootView: View {
                     MachineDetailView(machine:m)
                         .toolbar { Button("Done") { device = nil } }
                 }
-            }
-            .sheet(item:$hub) { request in
-                PulseHub(request:request) { bot, text in
-                    hub = nil
-                    tab = .bots
-                    botsPath = [.bot(bot)]
-                    store.openBotChat(bot)
-                    if let c = store.chat, c.bot.id == bot.id {
-                        c.draft += (c.draft.isEmpty ? "" : "\n") + text
-                    }
-                }
-                .environment(\.openChatRoute, { route in
-                    hub = nil
-                    if tab == .bots { botsPath = [route] } else { chatsPath = [route] }
-                })
             }
             .sheet(isPresented: $notificationInbox) { AttentionInbox() }
             .task(id: (router.target?.id ?? "") + String(store.machines.count)) {
@@ -233,7 +241,7 @@ struct RootView: View {
 
     private var botsTab: some View {
         NavigationStack(path: $botsPath) {
-            BotsHomeView(showSettings:$showSettings, menu:menu, capabilities:{ showCapabilities = true }, openSpace:{ hub = $0 })
+            BotsHomeView(showSettings:$showSettings, menu:menu, capabilities:{ showCapabilities = true }, openSpace:{ hub = $0 }, selectTab:selectHomeTab)
                 .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in botsPath.append(route) })
@@ -241,10 +249,14 @@ struct RootView: View {
 
     private var chatsTab: some View {
         NavigationStack(path: $chatsPath) {
-            ChatsView(menu:menu)
+            ChatsView(menu:menu, capabilities:{ showCapabilities = true }, selectTab:selectHomeTab)
                 .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in chatsPath.append(route) })
+    }
+
+    private func selectHomeTab(_ selected: Tab) {
+        choose(selected == .bots ? .bots : .chats)
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).

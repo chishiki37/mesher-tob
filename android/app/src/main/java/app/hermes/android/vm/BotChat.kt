@@ -710,7 +710,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     // Voice
 
     suspend fun toggleDictation() {
-        if (Voice.isListening) { Voice.stopListening(); return }
+        if (Voice.isListening || Voice.isStarting) { Voice.stopListening(); return }
         val base = if (draft.isEmpty()) "" else "$draft "
         Voice.startListening(autoStopAfterPause = false, partial = { draft = base + it }, finished = {})
     }
@@ -721,6 +721,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             Voice.stopSpeaking()
             return
         }
+        if (isStreaming) return
+        if (Voice.isListening || Voice.isStarting) Voice.cancelListening()
         Voice.conversationMode = true
         listenAndSend()
     }

@@ -55,6 +55,19 @@ struct PulseSpace: Codable, Identifiable {
 
 struct PulseProfile: Codable {
     var items: [PulseItem] = []
+
+    /// Prefer the first ready item for this session, then its first unfinished item.
+    /// A missing session cannot match a stored item's non-optional session ID.
+    func initialSpaceID(forSession sessionID: String?) -> String? {
+        guard let sessionID else { return nil }
+        for item in items {
+            if item.sid == sessionID && item.ready { return item.spaceID }
+        }
+        for item in items {
+            if item.sid == sessionID && !item.done { return item.spaceID }
+        }
+        return nil
+    }
     var spaces = [PulseSpace(id:"general",name:"General")]
     var feeds: [PulseSpace] { spaces.filter { $0.included && !$0.interests.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty } }
     var time = "07:30"
@@ -289,7 +302,11 @@ struct PulseView: View {
     @State private var pickingIcon = false
     @State private var deleting = false
     @State private var confirmRetry = false
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismissSheet
+    @Environment(\.spaceNavigation) private var navigation
+    private func dismiss() {
+        if let navigation { navigation.close() } else { dismissSheet() }
+    }
     @State private var spaceID = "general"
     @State private var newName = ""
     @State private var topic = ""
@@ -545,38 +562,39 @@ struct PulseView: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
-                if let selectBot, (page == .spaces || page == .pulse) {
-                    Menu(m.label + " · " + bot.displayName) {
-                        ForEach(app.machines.filter(\.isSignedIn)) { device in
-                            Section(device.label) {
-                                ForEach(device.bots) { b in Button(b.displayName) { selectBot(b.id) } }
+            Group {
+                if page == .reader {
+                    List { readerSection }
+                        .listStyle(.plain)
+                        .scrollDismissesKeyboard(.interactively)
+                        .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { drag in
+                            if !working && drag.startLocation.x < 24 && drag.translation.width > 55 &&
+                                abs(drag.translation.height) < drag.translation.width {
+                                navigation?.menu()
                             }
-                        }
-                    }.disabled(working)
-                }
-                switch page {
-                case .spaces: spaceSection
-                case .reader: readerSection
-                case .detail: detailSection; deliveryRow
-                case .pulse: scheduleSection
-                case .threads:
-                    Picker("Current space",selection:$spaceID) {
-                        ForEach(p.spaces) { s in Text(s.name).tag(s.id) }
-                    }
-                    todaySection
-                    trackSection
-                    threadSections
+                        })
+                } else {
+                    Form { editorContent }
                 }
             }.id(page)
+            .onChange(of:page) { _,next in
+                if next == .reader { navigation?.select(bot,spaceID) }
+            }
             .onChange(of:spaceID) { _,_ in editingID = nil; topic = ""; next = ""; interest = "" }
             .navigationTitle(page == .reader ? "" : page.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(working)
             .onChange(of:m.alerts.binding) { _,_ in dismiss() }
             .toolbar {
-                ToolbarItem(placement:.topBarLeading) { Button("Close") { dismiss() }.disabled(working) }
+                ToolbarItem(placement:.topBarLeading) {
+                    if let navigation, page == .reader {
+                        MenuToggle(action:navigation.menu).disabled(working)
+                    } else if navigation != nil && (page == .detail || page == .threads) {
+                        Button("Back") { page = .reader }.disabled(working)
+                    } else { Button("Close") { dismiss() }.disabled(working) }
+                }
                 if page == .reader {
+                    ToolbarItem(placement:.principal) { BotAvatar(bot:bot,size:34) }
                     ToolbarItem(placement:.topBarTrailing) {
                         Button { options = true } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Space options").disabled(working)
                     }
@@ -607,27 +625,62 @@ struct PulseView: View {
                 }
                 Button("Cancel",role:.cancel) {}
             } message: { Text("Scheduled content stays active until you apply changes in Settings.") }
-            .task {
-                await initializePulse()
-            }
+            .task { await loadPage() }
         }
     }
-    private func initializePulse() async {
+    /// Keep selection and asynchronous work out of the SwiftUI modifier's
+    /// type-checking context. Explicit Space requests still override follow-ups.
+    private func loadPage() async {
         if !selectedInitial {
-            selectedInitial = true; page = request.page
-            if let sid {
-                let readyItem: PulseItem? = p.items.first { (item: PulseItem) -> Bool in item.sid == sid && item.ready }
-                let pendingItem: PulseItem? = p.items.first { (item: PulseItem) -> Bool in item.sid == sid && !item.done }
-                if let item = readyItem ?? pendingItem { spaceID = item.spaceID }
-            
+            selectedInitial = true
+            page = request.page
+
+            let profile: PulseProfile = p
+            let sessionID: String? = sid
+            let initialID: String? = profile.initialSpaceID(forSession: sessionID)
+            if let initialID {
+                spaceID = initialID
             }
-            if let id = request.spaceID {
-                guard p.spaces.contains(where:{ $0.id == id }) else { dismiss(); return }
-                spaceID = id
+            if let requestedID: String = request.spaceID {
+                let exists: Bool = profile.spaces.contains { candidate in
+                    candidate.id == requestedID
+                }
+                guard exists else {
+                    dismiss()
+                    return
+                }
+                spaceID = requestedID
             }
         }
-        if page == .reader { await store.recover(m,bot:bot,space:space) }
+        if page == .reader {
+            await store.recover(m, bot: bot, space: space)
+        }
         await store.refresh(m)
+    }
+
+    @ViewBuilder private var editorContent: some View {
+        if let selectBot, (page == .spaces || page == .pulse) {
+            Menu(m.label + " · " + bot.displayName) {
+                ForEach(app.machines.filter(\.isSignedIn)) { device in
+                    Section(device.label) {
+                        ForEach(device.bots) { b in Button(b.displayName) { selectBot(b.id) } }
+                    }
+                }
+            }.disabled(working)
+        }
+        switch page {
+        case .spaces: spaceSection
+        case .reader: EmptyView()
+        case .detail: detailSection; deliveryRow
+        case .pulse: scheduleSection
+        case .threads:
+            Picker("Current space",selection:$spaceID) {
+                ForEach(p.spaces) { s in Text(s.name).tag(s.id) }
+            }
+            todaySection
+            trackSection
+            threadSections
+        }
     }
     private var todaySection: some View {
         Section("Today · \(bot.displayName)") {

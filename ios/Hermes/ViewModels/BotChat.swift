@@ -732,7 +732,7 @@ final class BotChat: Identifiable {
     /// Dictate into the composer (tap mic again to stop).
     func toggleDictation() async {
         let v = Voice.shared
-        if v.isListening { v.stopListening(); return }
+        if v.isListening || v.isStarting { v.stopListening(); return }
         let base = draft.isEmpty ? "" : draft + " "
         let token = dictationToken
         await v.startListening(autoStopAfterPause: false,
@@ -751,6 +751,8 @@ final class BotChat: Identifiable {
             v.stopSpeaking()
             return
         }
+        guard !isStreaming else { return }
+        if v.isListening || v.isStarting { v.cancelListening() }
         v.conversationMode = true
         await listenAndSend()
     }

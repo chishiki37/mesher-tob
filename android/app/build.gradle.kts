@@ -17,7 +17,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = releaseVersion.orNull?.toInt() ?: 22
+        versionCode = releaseVersion.orNull?.toInt() ?: 25
         versionName = "1.0"
     }
 

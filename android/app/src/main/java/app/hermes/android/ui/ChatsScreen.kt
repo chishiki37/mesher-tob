@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,12 +77,11 @@ fun ChatsScreen(openMenu: () -> Unit) {
     }
     val sections = remember(filtered) { bucket(filtered) }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
         TopBar("Chats", titleContent={ MenuTitle("Chats",openMenu) }, actions = {
             IconButton({ newChat() }, enabled = AppStore.allBots.isNotEmpty()) { Icon(Icons.Default.Edit, "New chat", tint = Theme.textPrimary) }
         })
-        SearchBar(query, { query = it }, "Search chats")
-        PullToRefreshBox(isRefreshing = loading && items.isNotEmpty(), onRefresh = { scope.launch { load() } }, modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = loading && items.isNotEmpty(), onRefresh = { scope.launch { load() } }, modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.fillMaxSize()) {
                 if (items.isEmpty() && !loading) item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 60.dp),
@@ -95,6 +95,9 @@ fun ChatsScreen(openMenu: () -> Unit) {
                     }
                 }
                 if (items.isEmpty() && loading) item { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { Spinner(24.dp) } }
+                if (items.isNotEmpty() && filtered.isEmpty()) item {
+                    Text("No matches",Modifier.padding(24.dp),color=Theme.textSecondary)
+                }
                 for ((title, rows) in sections) {
                     item(key = "h-$title") {
                         Text(title, color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -110,6 +113,7 @@ fun ChatsScreen(openMenu: () -> Unit) {
                 item { Spacer(Modifier.padding(24.dp)) }
             }
         }
+        HomeDock(query,{ query=it },Nav.Tab.CHATS,"Search chats")
     }
 
     confirmDelete?.let { item ->

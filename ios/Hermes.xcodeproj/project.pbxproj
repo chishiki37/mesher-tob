@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7A2500000000000000000001 /* MicrophoneGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 7A2500000000000000000002 /* MicrophoneGuard.m */; };
 		0BA20DA946F2E58B62572893 /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8DBBB6BA6610CF1A94F6D /* MessageViews.swift */; };
 		1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 566DB1DFE107C18057393621 /* ServerSettings.swift */; };
 		1DF9168CB3CFE96D40C880E1 /* HermesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7E3E946DA5EF682FCF0E458 /* HermesApp.swift */; };
@@ -49,6 +50,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		7A2500000000000000000002 /* MicrophoneGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MicrophoneGuard.m; sourceTree = "<group>"; };
+		7A2500000000000000000003 /* MicrophoneGuard.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MicrophoneGuard.h; sourceTree = "<group>"; };
 		03AA38B2FAC310CC8A8D770C /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		140023E6FDEC663EE220CCE1 /* BotsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotsHomeView.swift; sourceTree = "<group>"; };
 		1F8B526FD4FF74601EAE797C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -121,6 +124,8 @@
 				83315D20F88359935EA2FD8C /* Vault.swift */,
 				F3FE8116E978BB9C9F30F297 /* Providers.swift */,
 				71DBB15F346FF577FBCECBE7 /* Voice.swift */,
+				7A2500000000000000000002 /* MicrophoneGuard.m */,
+				7A2500000000000000000003 /* MicrophoneGuard.h */,
 			);
 			path = ViewModels;
 			sourceTree = "<group>";
@@ -300,6 +305,7 @@
 				E1FFA1F92E7032A0802D5B1D /* GroupChat.swift in Sources */,
 				5290B0D931B17DD5DDBBB208 /* Machine.swift in Sources */,
 				71F505FCEBC77FC9094DB4FF /* Voice.swift in Sources */,
+				7A2500000000000000000001 /* MicrophoneGuard.m in Sources */,
 				77F2486CF6D224D124854089 /* BotChatView.swift in Sources */,
 				E33337DBAB9CBB05DA62BF1B /* BotEditorView.swift in Sources */,
 				BA67573109F0FAB3BC975D98 /* BotsHomeView.swift in Sources */,
@@ -333,7 +339,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 25;
+				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
+				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = "$(MESHER_PUSH_ENTITLEMENTS)";
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;
 				ENABLE_PREVIEWS = YES;
@@ -398,7 +407,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 25;
+				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
+				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = "$(MESHER_PUSH_ENTITLEMENTS)";
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;
 				ENABLE_PREVIEWS = YES;

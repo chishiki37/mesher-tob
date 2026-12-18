@@ -109,10 +109,12 @@ fun OverlayScreen(
     onClose: () -> Unit = { Nav.pop() },
     closeIsBack: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
+    menuAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(Theme.background)) {
-        TopBar(title, onBack = onClose, backIcon = if (closeIsBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close, actions = actions)
+        if (menuAction != null) TopBar(title, titleContent={ MenuTitle(title,menuAction) },actions=actions)
+        else TopBar(title, onBack = onClose, backIcon = if (closeIsBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close, actions = actions)
         content()
     }
 }

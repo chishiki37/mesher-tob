@@ -26,7 +26,7 @@ import app.hermes.android.vm.resolveAlert
 /** Two tabs: Bots (the default, Bot Mode across every machine) and Chats (every ordinary conversation). */
 @Composable
 fun RootScreen() {
-    BackHandler(enabled = Nav.overlays.isNotEmpty() || (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isNotEmpty()) {
+    BackHandler(enabled = Nav.spacePage != null || Nav.overlays.isNotEmpty() || (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isNotEmpty()) {
         Nav.back()
     }
     LaunchedEffect(AppStore.alertTarget) {
@@ -65,11 +65,14 @@ fun RootScreen() {
         val menu: () -> Unit = { scope.launch { drawer.open() }; Unit }
         val root = (if (Nav.tab == Nav.Tab.BOTS) Nav.botsStack else Nav.chatsStack).isEmpty() && Nav.overlays.isEmpty()
         LaunchedEffect(root) { if (!root) drawer.close() }
-        ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=root,drawerContent={
+        ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=root && Nav.spacePage?.reading != false,drawerContent={
             WorkspaceMenu { scope.launch { drawer.close() } }
         }) {
             Box(Modifier.fillMaxSize().navigationBarsPadding()) {
-                when (Nav.tab) {
+                val page = Nav.spacePage
+                if (page != null) androidx.compose.runtime.key(page) {
+                    HubContent(page.start,page.botID,page.spaceID,menu,page)
+                } else when (Nav.tab) {
                     Nav.Tab.BOTS -> TabStack(Nav.botsStack) { BotsHomeScreen(menu) }
                     Nav.Tab.CHATS -> TabStack(Nav.chatsStack) { ChatsScreen(menu) }
                 }

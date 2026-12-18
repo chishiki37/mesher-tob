@@ -196,8 +196,8 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             if (!chat.isStreaming) {
-                RoundButton(if (Voice.isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                    if (Voice.isListening) "Stop dictation" else "Dictate", outlined = true, filled = Voice.isListening) {
+                RoundButton(if (Voice.isListening || Voice.isStarting) Icons.Default.Mic else Icons.Default.MicNone,
+                    if (Voice.isListening || Voice.isStarting) "Stop dictation" else "Dictate", outlined = true, filled = Voice.isListening || Voice.isStarting) {
                     scope.launch { chat.toggleDictation() }
                 }
             }
@@ -206,11 +206,11 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             when {
                 draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton(chat.isStreaming) { scope.launch { chat.sendQueuedNow() } }
                 chat.isStreaming && draftEmpty -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
-                draftEmpty && !Voice.isListening -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
+                draftEmpty && !Voice.isListening && !Voice.isStarting -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
                     scope.launch { chat.toggleConversation() }
                 }
                 else -> RoundButton(Icons.Default.ArrowUpward, if (chat.isStreaming) "Queue message" else "Send", filled = chat.canSend, enabled = chat.canSend) {
-                    if (Voice.isListening) Voice.stopListening()
+                    if (Voice.isListening || Voice.isStarting) Voice.stopListening()
                     scope.launch { chat.send() }
                 }
             }

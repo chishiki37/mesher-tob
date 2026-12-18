@@ -10,8 +10,8 @@ struct BotsHomeView: View {
     let menu: () -> Void
     let capabilities: () -> Void
     let openSpace: (HubRequest) -> Void
+    let selectTab: (RootView.Tab) -> Void
     @State private var query = ""
-    @FocusState private var searching: Bool
     private var term: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
     @State private var showNewBot = false
     @State private var showInbox = false
@@ -38,7 +38,9 @@ struct BotsHomeView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge:.bottom,spacing:0) { dock }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            HomeDock(query:$query, selected:.bots, placeholder:"Search", selectTab:selectTab, capabilities:capabilities)
+        }
         .refreshable { await store.wakeAll() }
         .background(Theme.background.ignoresSafeArea())
         .toolbar {
@@ -77,23 +79,71 @@ struct BotsHomeView: View {
         .sheet(isPresented: $showNewGroup) { NewGroupSheet() }
     }
 
-    private var dock: some View {
-        HStack(spacing:12) {
-            CapabilitiesButton { searching = false; capabilities() }
-            HStack(spacing:10) {
+}
+
+/// Shared bottom controls for the Bots and Chat lists. Safe-area insets keep rows
+/// scrollable above the dock, while chat detail and Space pages retain their own UI.
+struct HomeDock: View {
+    @Binding var query: String
+    let selected: RootView.Tab
+    let placeholder: String
+    let selectTab: (RootView.Tab) -> Void
+    let capabilities: () -> Void
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
                 Image(systemName:"magnifyingglass").font(.title3)
-                TextField("Search",text:$query).focused($searching)
+                    .accessibilityHidden(true)
+                TextField(placeholder,text:$query).focused($searching)
+                    .accessibilityLabel(placeholder)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.search).onSubmit { searching = false }
                 if !query.isEmpty {
                     Button { query = ""; searching = false } label: {
-                        Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:40,height:44)
+                        Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
                     }.accessibilityLabel("Clear search")
                 }
-            }.padding(.leading,18).padding(.trailing,8).frame(minHeight:56)
-                .background(.regularMaterial,in:Capsule()).overlay(Capsule().stroke(Theme.strokeStrong))
-                .shadow(color:.black.opacity(0.09),radius:10,y:3)
-        }.frame(maxWidth:Theme.maxContentWidth).padding(.horizontal,20).padding(.vertical,10)
+            }
+            .padding(.leading,18).padding(.trailing,8).frame(minHeight:50)
+            .background(.regularMaterial,in:Capsule()).overlay(Capsule().stroke(Theme.strokeStrong))
+            .shadow(color:.black.opacity(0.09),radius:8,y:3)
+
+            HStack(spacing:12) {
+                HStack(spacing:4) {
+                    tabButton(.bots, title:"Bots", icon:"face.smiling")
+                    tabButton(.chats, title:"Chat", icon:"bubble.left")
+                }
+                .padding(4)
+                .background(.regularMaterial,in:Capsule())
+                .overlay(Capsule().stroke(Theme.strokeStrong))
+                .shadow(color:.black.opacity(0.09),radius:8,y:3)
+                CapabilitiesButton { searching = false; capabilities() }
+            }
+        }
+        .frame(maxWidth:Theme.maxContentWidth)
+        .padding(.horizontal,20).padding(.vertical,8)
+        .frame(maxWidth:.infinity)
+        .foregroundStyle(Theme.textPrimary)
+    }
+
+    private func tabButton(_ tab: RootView.Tab, title: String, icon: String) -> some View {
+        let active = selected == tab
+        return Button {
+            searching = false
+            selectTab(tab)
+        } label: {
+            Label(title,systemImage:icon)
+                .font(.subheadline.weight(active ? .semibold : .medium))
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .frame(maxWidth:.infinity,minHeight:44)
+                .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+                .background(active ? Theme.surfaceRaised : Color.clear,in:Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 

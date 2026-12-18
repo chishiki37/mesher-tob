@@ -1,9 +1,26 @@
 # Changes
 
+## Build 25 hotfix · PulseView compiler workaround
+
+- Extract initial Space selection into a typed model method, and the reader startup task into a separate async method. Maintain ready-before-unfinished selection, explicit Space override, invalid Space dismissal, recovery and refresh. Keep all voice changes and existing build identifiers.
+
+## Build 25 · Voice stability
+
+- Validate microphone route and native input/output formats, use a fresh iOS audio graph for each capture, and contain Objective-C tap/start exceptions with guarded cleanup. Cancel interrupted capture without sending partial drafts.
+- Harden Android speech recognizer startup, permission cancellation and TTS failures. Ignore stale speech callbacks on both platforms. Device testing is still required. See [BUILD-25.md](BUILD-25.md).
+
+## Build 24 · Compact home navigation
+
+- Restore Bots and Chat in a shared floating pill, with a full-width search field above it and the existing capabilities button beside it. Both list roots use the dock, and Space readers and conversation controls remain unchanged. See [BUILD-24.md](BUILD-24.md).
+
+## Build 23 · Full-page Spaces
+
+- Open Spaces directly from the drawer or home search. The reader opens the side menu and highlights the active Space. See [BUILD-23.md](BUILD-23.md).
+
 ## Build 22 · Space generation
 
 - Generate now and Generate again explicitly request public web research, useful first editions, and source links. Respect existing Hermes tool permissions and leave daily routine preferences unchanged.
-- Format generated Markdown in Latest and reading lists. Open pending generation chats and recover older requests without sending a duplicate. See [BUILD-22.md](BUILD-22.md).
+- Format generated Markdown in Latest and reading lists. Open pending generation chats and recover older requests without sending a duplicate.
 
 ## Build 21 · Compact bot list
 

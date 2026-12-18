@@ -36,8 +36,8 @@ fun WorkspaceMenu(close:()->Unit) {
             IconButton(close) { Icon(Icons.Default.Close,"Close menu") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)) {
-            NavigationDrawerItem({ Text("Bots") }, Nav.tab==Nav.Tab.BOTS, { close(); Nav.selectTab(Nav.Tab.BOTS) },icon={ Icon(Icons.Default.Groups,null) })
-            NavigationDrawerItem({ Text("Chats") }, Nav.tab==Nav.Tab.CHATS, { close(); Nav.selectTab(Nav.Tab.CHATS) },icon={ Icon(Icons.Default.Forum,null) })
+            NavigationDrawerItem({ Text("Bots") }, Nav.spacePage==null && Nav.tab==Nav.Tab.BOTS, { close(); Nav.selectTab(Nav.Tab.BOTS) },icon={ Icon(Icons.Default.Groups,null) })
+            NavigationDrawerItem({ Text("Chats") }, Nav.spacePage==null && Nav.tab==Nav.Tab.CHATS, { close(); Nav.selectTab(Nav.Tab.CHATS) },icon={ Icon(Icons.Default.Forum,null) })
             NavigationDrawerItem({ Text("Needs attention ("+AppStore.machines.sumOf { it.attention.size }+")") },false,
                 { close(); Nav.push("attention") { AttentionInbox() } },icon={ Icon(Icons.Default.Inbox,null) })
             NavigationDrawerItem({ Text("Capabilities") },false,{ close(); Nav.push("capabilities") { CapabilitiesScreen() } },icon={ Icon(Icons.Default.Apps,null) })
@@ -51,7 +51,10 @@ fun WorkspaceMenu(close:()->Unit) {
                         if (AppStore.machines.size>1 || m.pulseDefault?.id!=bot.id)
                             Text(m.label+" · "+bot.displayName,style=MaterialTheme.typography.labelSmall)
                     }
-                },false,{ close(); showHub("Reader",bot.id,space.id) },icon={ Text(space.symbol) })
+                },Nav.spacePage?.active == (bot.id to space.id),{
+                    close()
+                    if (Nav.spacePage?.active != (bot.id to space.id)) showHub("Reader",bot.id,space.id)
+                },icon={ Text(space.symbol) })
             }
             NavigationDrawerItem({ Text("Create a space") },false,{ close(); showHub("Spaces") },icon={ Icon(Icons.Default.AddBox,null) })
             HorizontalDivider()
@@ -67,19 +70,23 @@ fun WorkspaceMenu(close:()->Unit) {
 }
 
 fun showHub(start:String, preferred:String?=null, spaceID:String?=null) {
-    Nav.push("hub") {
-        val devices = AppStore.machines.filter { it.isSignedIn }
-        var selected by remember { mutableStateOf(preferred) }
-        val bot = if (selected==null) devices.firstNotNullOfOrNull { it.pulseDefault } ?: devices.flatMap { it.bots }.firstOrNull()
-            else devices.flatMap { it.bots }.firstOrNull { it.id==selected }
-        val m = devices.firstOrNull { it.id==bot?.machineID }
-        if (bot==null || m==null) OverlayScreen(start,onClose={ Nav.pop() }) { Text("Connect a device with a bot.",Modifier.padding(20.dp)) }
-        else key(bot.id,m.alerts.binding) {
-            val chat = remember { BotChat(m,bot) }
-            PulseScreen(chat,m,start,spaceID,selectBot={ selected=it },openDraft={ text ->
-                Nav.openRoute(ChatRoute.BotChatRoute(bot))
-                AppStore.chat?.takeIf { it.bot.id==bot.id }?.let { it.draft += (if (it.draft.isBlank()) "" else "\n")+text }
-            })
-        }
+    if (start=="Reader" || start=="Spaces") Nav.spacePage=Nav.SpacePage(start,preferred,spaceID)
+    else Nav.push("hub") { HubContent(start,preferred,spaceID) }
+}
+
+@Composable
+fun HubContent(start:String,preferred:String?,spaceID:String?,menu:(()->Unit)?=null,route:Nav.SpacePage?=null) {
+    val devices = AppStore.machines.filter { it.isSignedIn }
+    var selected by remember { mutableStateOf(preferred) }
+    val bot = if (selected==null) devices.firstNotNullOfOrNull { it.pulseDefault } ?: devices.flatMap { it.bots }.firstOrNull()
+        else devices.flatMap { it.bots }.firstOrNull { it.id==selected }
+    val m = devices.firstOrNull { it.id==bot?.machineID }
+    if (bot==null || m==null) OverlayScreen(start,onClose={ Nav.pop() }) { Text("Connect a device with a bot.",Modifier.padding(20.dp)) }
+    else key(bot.id,m.alerts.binding) {
+        val chat = remember { BotChat(m,bot) }
+        PulseScreen(chat,m,start,spaceID,spaceMenu=menu,route=route,selectBot={ selected=it },openDraft={ text ->
+            Nav.openRoute(ChatRoute.BotChatRoute(bot))
+            AppStore.chat?.takeIf { it.bot.id==bot.id }?.let { it.draft += (if (it.draft.isBlank()) "" else "\n")+text }
+        })
     }
 }

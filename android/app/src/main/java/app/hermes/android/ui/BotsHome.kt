@@ -9,6 +9,12 @@ import app.hermes.android.model.AvatarShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -151,11 +157,47 @@ fun BotsHomeScreen(openMenu: () -> Unit) {
                 }
             }
         }
-        Row(Modifier.widthIn(max=Theme.maxContentWidth).fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        HomeDock(query,{ query=it },Nav.Tab.BOTS,"Search")
+    }
+}
+
+/** Shared compact dock for the two list roots. Uses the existing capabilities screen
+ * and leaves enough measured height for the list, keyboard and system navigation. */
+@Composable
+fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, placeholder: String) {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Column(Modifier.widthIn(max=Theme.maxContentWidth).fillMaxWidth()
+        .padding(horizontal=20.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        SearchBar(query,onChange,placeholder,
+            Modifier.shadow(6.dp,CircleShape).border(1.dp,Theme.strokeStrong,CircleShape),docked=true)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.weight(1f).shadow(6.dp,CircleShape).clip(CircleShape)
+                .background(Theme.surface).border(1.dp,Theme.strokeStrong,CircleShape)
+                .selectableGroup().padding(4.dp),
+                horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+                HomeTabButton("Bots",Icons.Default.SmartToy,selected==Nav.Tab.BOTS,Modifier.weight(1f)) {
+                    focus.clearFocus(); Nav.selectTab(Nav.Tab.BOTS)
+                }
+                HomeTabButton("Chat",Icons.Default.ChatBubbleOutline,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
+                    focus.clearFocus(); Nav.selectTab(Nav.Tab.CHATS)
+                }
+            }
             CapabilitiesButton { focus.clearFocus(); Nav.push("capabilities") { CapabilitiesScreen() } }
-            SearchBar(query,{ query=it },"Search",Modifier.weight(1f).shadow(6.dp,CircleShape).border(1.dp,Theme.strokeStrong,CircleShape),docked=true)
         }
+    }
+}
+
+@Composable
+private fun HomeTabButton(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val color = if (selected) Theme.textPrimary else Theme.textSecondary
+    Row(modifier.clip(CircleShape).background(if (selected) Theme.surfaceRaised else Color.Transparent)
+        .selectable(selected=selected,role=Role.Tab,onClick=onClick).padding(horizontal=6.dp,vertical=4.dp)
+        .height(40.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+        Icon(icon,null,tint=color,modifier=Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(title,color=color,fontSize=14.sp,fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 

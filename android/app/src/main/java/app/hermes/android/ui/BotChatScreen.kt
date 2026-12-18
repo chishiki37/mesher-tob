@@ -215,7 +215,7 @@ private fun VoiceConversationBar(onEnd: () -> Unit) {
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(if (Voice.isSpeaking) "Speaking" else if (Voice.isListening) "Listening" else "Thinking",
+            Text(if (Voice.isSpeaking) "Speaking" else if (Voice.isListening) "Listening" else if (Voice.isStarting) "Starting microphone…" else "Thinking",
                 color = Theme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(if (Voice.isListening && Voice.transcript.isNotEmpty()) Voice.transcript else "Pause to send. Tap end to stop.",
                 color = Theme.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

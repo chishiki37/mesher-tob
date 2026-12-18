@@ -69,6 +69,85 @@ class MobileChecks(unittest.TestCase):
             self.assertNotIn("Good morning",src)
             self.assertNotIn("prompt.submit",src)
 
+    def test_compact_home_dock(self):
+        home=(ios/"Views/BotsHomeView.swift").read_text()
+        chats=(ios/"Views/ChatsView.swift").read_text()
+        root=(ios/"App/HermesApp.swift").read_text()
+        self.assertIn("HomeDock(query:$query, selected:.bots",home)
+        self.assertIn("HomeDock(query:$query, selected:.chats",chats)
+        self.assertNotIn(".searchable(",chats)
+        for token in ('TextField(placeholder,text:$query)', 'tabButton(.bots', 'tabButton(.chats',
+                      'CapabilitiesButton { searching = false; capabilities() }', '.accessibilityAddTraits'):
+            self.assertIn(token,home)
+        self.assertEqual(root.count("selectTab:selectHomeTab"),2)
+        self.assertIn("choose(selected == .bots ? .bots : .chats)",root)
+        home=(android/"ui/BotsHome.kt").read_text()
+        chats=(android/"ui/ChatsScreen.kt").read_text()
+        self.assertIn('HomeDock(query,{ query=it },Nav.Tab.BOTS',home)
+        self.assertIn('HomeDock(query,{ query=it },Nav.Tab.CHATS',chats)
+        for token in ("SearchBar(query,onChange,placeholder", "Nav.selectTab(Nav.Tab.BOTS)",
+                      "Nav.selectTab(Nav.Tab.CHATS)", 'Nav.push("capabilities")', ".selectableGroup()", "role=Role.Tab"):
+            self.assertIn(token,home)
+        self.assertIn(".imePadding()",chats)
+        self.assertIn("Modifier.weight(1f).fillMaxWidth()",chats)
+        self.assertNotIn("SearchBar(",chats)
+
+    def test_ios_microphone_exception_boundary(self):
+        voice=(ios/"ViewModels/Voice.swift").read_text()
+        guard=(ios/"ViewModels/MicrophoneGuard.m").read_text()
+        self.assertIn("guard session.isInputAvailable, route.usable",voice)
+        self.assertLess(voice.index("guard session.isInputAvailable"),voice.index("HMStartMicrophone(freshEngine, req)"))
+        self.assertLess(voice.index("HMStartMicrophone(freshEngine, req)"),voice.index("engine = freshEngine"))
+        self.assertNotIn(".installTap(",voice)
+        self.assertIn("inputFormatForBus:0",guard)
+        self.assertIn("outputFormatForBus:0",guard)
+        self.assertIn("format.sampleRate > 0 && format.channelCount > 0",guard)
+        self.assertLess(guard.index("!ValidFormat(hardware)"),guard.index("installTapOnBus:0"))
+        self.assertIn("format:nil",guard)
+        self.assertIn("@catch (NSException *exception)",guard)
+        self.assertIn("Cleanup(engine, installed)",guard)
+        self.assertIn("if (installed)",guard)
+        project=Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
+        self.assertEqual(project.count("MicrophoneGuard.m in Sources"),2)
+        self.assertEqual(project.count("SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h"),2)
+        self.assertEqual(project.count("GCC_ENABLE_OBJC_EXCEPTIONS = YES"),2)
+
+    def test_pulse_initial_selection_compiler_workaround(self):
+        code=(ios/"App/Pulse.swift").read_text()
+        self.assertIn(".task { await loadPage() }",code)
+        self.assertNotIn("p.items.first(where:{ $0.sid == sid && $0.ready }) ??",code)
+        selector=code.split("func initialSpaceID(forSession sessionID: String?) -> String?",1)[1].split("var spaces",1)[0]
+        self.assertIn("guard let sessionID else { return nil }",selector)
+        self.assertLess(selector.index("item.sid == sessionID && item.ready"),selector.index("item.sid == sessionID && !item.done"))
+        load=code.split("private func loadPage() async",1)[1].split("@ViewBuilder private var editorContent",1)[0]
+        self.assertLess(load.index("spaceID = initialID"),load.index("spaceID = requestedID"))
+        self.assertLess(load.index("guard exists else"),load.index("await store.recover"))
+        self.assertLess(load.index("await store.recover"),load.index("await store.refresh"))
+
+    def test_voice_lifecycle(self):
+        voice=(ios/"ViewModels/Voice.swift").read_text()
+        for token in ("guard !isListening && !isStarting", "guard attempt == listenGeneration",
+                      "routeChangeNotification", "interruptionNotification", "mediaServicesWereResetNotification",
+                      "AVAudioEngineConfigurationChange", "HMStopMicrophone(previous)",
+                      "setActive(false, options: .notifyOthersOnDeactivation)",
+                      "guard self.utterance === utterance", "guard route == InputRoute(session)"):
+            self.assertIn(token,voice)
+        cancel=voice.split("func cancelListening()",1)[1].split("private func failListening",1)[0]
+        for token in ("listenGeneration += 1", "conversationMode = false", "isStarting = false",
+                      "onFinished = nil", "teardownAudio()"):
+            self.assertIn(token,cancel)
+        self.assertNotIn("done?(",cancel)
+        androidVoice=(android/"vm/Voice.kt").read_text()
+        for token in ("if (isListening || isStarting)", "if (attempt != listenGeneration) return",
+                      "r.startListening(intent)", "catch (e: Exception)", "failListening(",
+                      "releaseRecognizer(cancel = true)", "id != currentUtterance", "TextToSpeech.SUCCESS"):
+            self.assertIn(token,androidVoice)
+        androidCancel=androidVoice.split("fun cancelListening()",1)[1].split("private fun releaseRecognizer",1)[0]
+        for token in ("++listenGeneration", "conversationMode = false", "isStarting = false",
+                      "onFinished = null", "releaseRecognizer(cancel = true)"):
+            self.assertIn(token,androidCancel)
+        self.assertNotIn("invoke",androidCancel)
+
     def test_compact_bot_rows(self):
         for file,loop,avatar,badge in [
             (ios/"Views/BotsHomeView.swift","ForEach(machine.homeBots)","BotAvatar(bot: bot, size: 52)",".topTrailing"),
@@ -104,6 +183,22 @@ class MobileChecks(unittest.TestCase):
                 self.assertIn(token,prompt)
             self.assertIn("request.session" if chat.suffix==".swift" else "req.session",chat.read_text())
             self.assertIn("Save & start",ui.read_text())
+
+    def test_full_page_spaces(self):
+        root=(ios/"App/HermesApp.swift").read_text()
+        self.assertNotIn(".sheet(item:$hub)",root)
+        self.assertIn("PulseHub(request:request)",root)
+        self.assertIn("current:hub",root)
+        reader=(ios/"App/Pulse.swift").read_text()
+        self.assertIn("List { readerSection }",reader)
+        self.assertIn("MenuToggle(action:navigation.menu)",reader)
+        drawer=(ios/"App/WorkspaceMenu.swift").read_text()
+        self.assertIn("current?.bot?.id == bot.id && current?.spaceID == space.id",drawer)
+        androidRoot=(android/"ui/Root.kt").read_text()
+        self.assertIn("HubContent(page.start,page.botID,page.spaceID,menu,page)",androidRoot)
+        self.assertIn("Nav.spacePage?.active == (bot.id to space.id)",(android/"ui/WorkspaceMenu.kt").read_text())
+        self.assertIn('menuAction=if (page=="Reader") spaceMenu',(android/"ui/PulseScreen.kt").read_text())
+        self.assertIn("spacePage = null",(android/"ui/Nav.kt").read_text())
 
     def test_space_storage(self):
         for model in [ios/"App/Pulse.swift",android/"vm/Pulse.kt"]:

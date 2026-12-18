@@ -32,9 +32,25 @@ struct MenuToggle: View {
     }
 }
 
+struct SpaceNavigation {
+    let menu: () -> Void
+    let close: () -> Void
+    let select: (Bot,String) -> Void
+}
+private struct SpaceNavigationKey: EnvironmentKey {
+    static let defaultValue: SpaceNavigation? = nil
+}
+extension EnvironmentValues {
+    var spaceNavigation: SpaceNavigation? {
+        get { self[SpaceNavigationKey.self] }
+        set { self[SpaceNavigationKey.self] = newValue }
+    }
+}
+
 struct WorkspaceMenu: View {
     @Environment(AppStore.self) private var store
     let active: RootView.Tab
+    let current: HubRequest?
     let choose: (WorkspaceChoice) -> Void
     private func row(_ title:String,_ icon:String,_ choice:WorkspaceChoice,_ count:Int = 0, selected:Bool = false) -> some View {
         Button { choose(choice) } label: {
@@ -60,8 +76,8 @@ struct WorkspaceMenu: View {
                     }.padding(.leading,14)
                     ScrollView {
                         VStack(alignment:.leading,spacing:3) {
-                            row("Bots","person.2",.bots,selected:active == .bots)
-                            row("Chats","bubble.left.and.bubble.right",.chats,selected:active == .chats)
+                            row("Bots","person.2",.bots,selected:current == nil && active == .bots)
+                            row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
                             row("Capabilities","square.grid.2x2",.capabilities)
                             Divider().padding(.vertical,10)
@@ -70,7 +86,8 @@ struct WorkspaceMenu: View {
                                 ForEach(device.bots) { bot in
                                     if let profile = device.alerts.pulse.profiles[bot.name] {
                                         ForEach(profile.spaces.filter { $0.visible }) { space in
-                                            Button { choose(.hub(HubRequest(.reader,bot:bot,spaceID:space.id))) } label: {
+                                            let selected = current?.bot?.id == bot.id && current?.spaceID == space.id
+                                            Button { choose(selected ? .close : .hub(HubRequest(.reader,bot:bot,spaceID:space.id))) } label: {
                                                 HStack(spacing:16) {
                                                     Text(space.symbol).frame(width:24)
                                                     VStack(alignment:.leading) {
@@ -81,6 +98,7 @@ struct WorkspaceMenu: View {
                                                     }
                                                     Spacer()
                                                 }.padding(13).contentShape(Rectangle())
+                                                    .background(selected ? Color.mint.opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:13))
                                             }.buttonStyle(.plain)
                                         }
                                     }
@@ -115,6 +133,7 @@ struct WorkspaceMenu: View {
 }
 
 struct PulseHub: View {
+    @Environment(\.spaceNavigation) private var navigation
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let request: HubRequest
@@ -130,7 +149,7 @@ struct PulseHub: View {
         } else {
             NavigationStack {
                 ContentUnavailableView("No bot available",systemImage:"desktopcomputer",description:Text("Connect a device and choose a bot to get started."))
-                    .toolbar { Button("Done") { dismiss() } }
+                    .toolbar { Button("Done") { if let navigation { navigation.close() } else { dismiss() } } }
             }
         }
     }
