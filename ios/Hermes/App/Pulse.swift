@@ -390,7 +390,10 @@ struct PulseView: View {
                 if p.feeds.isEmpty { Button("Stop daily briefing") { schedule(true) } }
                 else if let destination = m.pulseDestination(p) {
                     Button((p.job.isEmpty ? "Save & start" : "Save & update")+" daily briefing · "+p.time) { schedule(false) }.buttonStyle(.borderedProminent)
-                    Text("All included spaces · "+m.label+" · "+(p.effectiveLocal ? "Local only" : (m.pulseDefault?.displayName ?? destination))+(p.effectiveLocal ? "" : ". Delivery starts a bot turn that may use tools.")).font(.footnote)
+                    let deliveryTarget: String = p.effectiveLocal ? "Local only" : (m.pulseDefault?.displayName ?? destination)
+                    let deliveryNote: String = p.effectiveLocal ? "" : ". Delivery starts a bot turn that may use tools."
+                    let deliveryDescription: String = "All included spaces · \(m.label) · \(deliveryTarget)\(deliveryNote)"
+                    Text(deliveryDescription).font(.footnote)
                 } else { Text("Reconnect to the default bot to start daily delivery.") }
             }.disabled(working)
         }
