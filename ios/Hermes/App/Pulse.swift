@@ -430,7 +430,12 @@ struct PulseView: View {
             Text(space.symbol+" "+space.name).font(.system(.largeTitle,design:.serif,weight:.bold))
             Text(tags.joined(separator:" · ")).foregroundStyle(.secondary).lineLimit(3)
             Picker("Show",selection:$reading) { Text("Latest").tag(false); Text("★ Reading list").tag(true) }.pickerStyle(.segmented)
-            TextField("Search this space",text:$search)
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField("Search this space",text:$search)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 46)
+            .floatingSurface(Capsule(), raised: false)
             if !reading && !current.isEmpty && !tags.isEmpty {
                 Button("Generate again") { requestGeneration() }
                     .buttonStyle(.bordered).disabled(working || !m.isConnected)
@@ -583,6 +588,7 @@ struct PulseView: View {
             .onChange(of:spaceID) { _,_ in editingID = nil; topic = ""; next = ""; interest = "" }
             .navigationTitle(page == .reader ? "" : page.rawValue)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .interactiveDismissDisabled(working)
             .onChange(of:m.alerts.binding) { _,_ in dismiss() }
             .toolbar {

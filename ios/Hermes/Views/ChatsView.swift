@@ -96,7 +96,7 @@ struct ChatsView: View {
         .overlay { if loading && items.isEmpty { ProgressView().tint(Theme.textSecondary) } }
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.large)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 MenuToggle(action:menu)
@@ -207,6 +207,7 @@ private struct NewChatPicker: View {
             .background(Theme.background)
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
         }
         .tint(Theme.textPrimary)

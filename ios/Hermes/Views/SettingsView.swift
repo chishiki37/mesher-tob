@@ -118,6 +118,7 @@ struct SettingsView: View {
             .background(Theme.background)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) }
             }
@@ -191,6 +192,7 @@ struct AddMachineSheet: View {
             .onChange(of: urlText) { allowHTTP = false }
             .navigationTitle("Add a machine")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
             .navigationDestination(isPresented: $showGuide) { SetupGuideView() }
         }
@@ -295,6 +297,7 @@ struct MachineDetailView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle(machine.label)
+        .workspaceBar()
         .onAppear { label = machine.label }
         .onDisappear { if label != machine.label && !label.isEmpty { store.rename(machine, to: label) } }
         .confirmationDialog("Remove \(machine.label)?", isPresented: $confirmRemove, titleVisibility: .visible) {
@@ -354,6 +357,7 @@ struct SetupGuideView: View {
         .background(Theme.background)
         .navigationTitle("Connect a machine")
         .navigationBarTitleDisplayMode(.inline)
+        .workspaceBar()
     }
 
     private var desktop: some View {

@@ -64,7 +64,7 @@ struct GroupChatView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -249,8 +249,7 @@ private struct GroupComposer: View {
             .accessibilityLabel("Send")
         }
         .padding(10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Theme.stroke))
+        .floatingSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -307,6 +306,7 @@ struct SideChatsSheet: View {
             .background(Theme.background)
             .navigationTitle(bot.displayName)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .tint(Theme.textPrimary)
@@ -375,6 +375,7 @@ struct ModelPickerSheet: View {
             .navigationTitle(chat == nil ? "Model for \(bot.displayName)" : "Chat model")
             .disabled(saving)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
             .alert("Switch model?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
                 Button("Keep current", role: .cancel) { confirm = nil }

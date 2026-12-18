@@ -26,6 +26,7 @@ struct VaultGate: View {
             }
         }
         .navigationTitle("Vault")
+        .workspaceBar()
         .task { if !unlocked { await unlock() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { unlocked = false } }
     }
@@ -280,6 +281,7 @@ private struct VaultAddSheet: View {
             .background(Theme.background)
             .navigationTitle("Add \(kind.singular.lowercased())")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { f = [:]; dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -355,6 +357,7 @@ private struct VaultUnlockSheet: View {
             .background(Theme.background)
             .navigationTitle("Unlock \(source.displayName)")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { password = ""; dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {

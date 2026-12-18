@@ -193,7 +193,7 @@ fun PulseScreen(chat: BotChat, m: Machine, start:String="Follow-ups", initialID:
                         FilterChip(!reading,{ reading=false },{ Text("Latest") })
                         FilterChip(reading,{ reading=true },{ Text("★ Reading list") })
                     }
-                    PulseField("Search this space",search) { search=it }
+                    SearchBar(search, { search=it }, "Search this space", docked=true)
                     if (!reading && current.isNotBlank() && space.interests.isNotBlank()) {
                         OutlinedButton({ requestGeneration() },enabled=!busy && m.isConnected) { Text("Generate again") }
                         Text("Research the latest public information.",style=MaterialTheme.typography.bodySmall)

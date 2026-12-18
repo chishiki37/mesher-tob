@@ -69,6 +69,31 @@ class MobileChecks(unittest.TestCase):
             self.assertNotIn("Good morning",src)
             self.assertNotIn("prompt.submit",src)
 
+    def test_home_search_first_outside_tap(self):
+        home=(ios/"Views/BotsHomeView.swift").read_text()
+        root=(ios/"App/HermesApp.swift").read_text()
+        self.assertIn("guard searching else { return nil }", home)
+        self.assertIn("HomeSearchTarget(bounds: bounds, dismiss: { searching = false })", home)
+        self.assertIn("OutsideSearchField(field: proxy[target.bounds]), eoFill: true", home)
+        self.assertIn(".onTapGesture { target.dismiss() }", home)
+        self.assertIn('.accessibilityLabel("Clear search")', home)
+        self.assertIn(".dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer", root)
+        self.assertLess(root.index(".overlay(alignment:.leading)"),root.index(".dismissHomeSearchOnOutsideTap"))
+
+    def test_shared_control_theme(self):
+        theme=(ios/"App/Theme.swift").read_text()
+        self.assertIn("accessibilityReduceTransparency",theme)
+        self.assertIn(".thinMaterial",theme)
+        for name in ("BotsHomeView","CapabilitiesView","Composer","GroupChatView"):
+            self.assertIn(".floatingSurface(",(ios/"Views"/(name+".swift")).read_text())
+        drawer=(ios/"App/WorkspaceMenu.swift").read_text()
+        self.assertNotIn("Color.mint",drawer)
+        self.assertIn(".isSelected",drawer)
+        for name in ("VaultView","ProvidersView","SettingsView","BotEditorView","RoutinesView","ChatsView"):
+            self.assertIn(".workspaceBar()",(ios/"Views"/(name+".swift")).read_text())
+        for name in ("BotsHome","CapabilitiesScreen","WorkspaceMenu","Composer","GroupChatScreen","Common"):
+            self.assertIn(".floatingSurface(",(android/"ui"/(name+".kt")).read_text())
+
     def test_compact_home_dock(self):
         home=(ios/"Views/BotsHomeView.swift").read_text()
         chats=(ios/"Views/ChatsView.swift").read_text()

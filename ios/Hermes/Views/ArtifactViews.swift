@@ -548,6 +548,7 @@ private struct FullScreenChrome: ViewModifier {
         if enabled {
             content
                 .navigationBarTitleDisplayMode(.inline)
+                .workspaceBar()
                 .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("Done", action: onDone) }

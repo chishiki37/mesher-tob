@@ -102,9 +102,7 @@ struct CapabilitiesButton: View {
                 }
                 .foregroundStyle(Theme.textPrimary)
                 .frame(width: 56, height: 56)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(Theme.strokeStrong))
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                .floatingSurface(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Add capabilities")
@@ -269,6 +267,7 @@ struct CapabilitiesSheet: View {
             .onChange(of: query) { _, q in if q.isEmpty { found = [] } }
             .navigationTitle("Add capabilities")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
@@ -599,6 +598,7 @@ struct NousSignInSheet: View {
             .background(Theme.background)
             .navigationTitle("Sign in with Nous")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if case .done = phase {
@@ -720,6 +720,7 @@ private struct SkillTargets: View {
             }
             .navigationTitle("Choose bots")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

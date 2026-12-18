@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,8 +96,7 @@ import okhttp3.Request
 /** The home screen's grid+ button (Grok's "Connect apps"). */
 @Composable
 fun CapabilitiesButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(modifier.size(56.dp).shadow(10.dp, CircleShape).clip(CircleShape).background(Theme.surfaceRaised)
-        .border(1.dp, Theme.strokeStrong, CircleShape).clickable { Haptics.tap(); onClick() }, contentAlignment = Alignment.Center) {
+    Box(modifier.size(56.dp).floatingSurface().clickable { Haptics.tap(); onClick() }, contentAlignment = Alignment.Center) {
         Icon(Icons.Default.GridView, "Add capabilities", tint = Theme.textPrimary, modifier = Modifier.size(22.dp))
         Icon(Icons.Default.Add, null, tint = Theme.textPrimary, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).size(14.dp))
     }

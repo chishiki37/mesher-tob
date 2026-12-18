@@ -70,7 +70,7 @@ struct BotChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { showEditor = true } label: {

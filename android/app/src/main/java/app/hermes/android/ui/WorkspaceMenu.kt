@@ -24,16 +24,16 @@ val spaceIdeas = linkedMapOf(
 
 @Composable
 fun MenuTitle(title:String, open:()->Unit) {
-    IconButton(open) { Icon(Icons.Default.Menu,"Open menu",tint=Theme.textPrimary) }
-    Text(title,style=MaterialTheme.typography.titleLarge,color=Theme.textPrimary)
+    IconButton(open, Modifier.size(44.dp).floatingSurface()) { Icon(Icons.Default.Menu,"Open menu",tint=Theme.textPrimary) }
+    Text(title,modifier=Modifier.padding(start=12.dp),style=MaterialTheme.typography.titleLarge,color=Theme.textPrimary)
 }
 
 @Composable
 fun WorkspaceMenu(close:()->Unit) {
-    ModalDrawerSheet(drawerContainerColor=Theme.surface) {
+    ModalDrawerSheet(drawerContainerColor=Theme.background.copy(alpha=0.98f),drawerTonalElevation=0.dp) {
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Hermes",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
-            IconButton(close) { Icon(Icons.Default.Close,"Close menu") }
+            IconButton(close, Modifier.size(44.dp).floatingSurface()) { Icon(Icons.Default.Close,"Close menu") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)) {
             NavigationDrawerItem({ Text("Bots") }, Nav.spacePage==null && Nav.tab==Nav.Tab.BOTS, { close(); Nav.selectTab(Nav.Tab.BOTS) },icon={ Icon(Icons.Default.Groups,null) })
@@ -41,8 +41,8 @@ fun WorkspaceMenu(close:()->Unit) {
             NavigationDrawerItem({ Text("Needs attention ("+AppStore.machines.sumOf { it.attention.size }+")") },false,
                 { close(); Nav.push("attention") { AttentionInbox() } },icon={ Icon(Icons.Default.Inbox,null) })
             NavigationDrawerItem({ Text("Capabilities") },false,{ close(); Nav.push("capabilities") { CapabilitiesScreen() } },icon={ Icon(Icons.Default.Apps,null) })
-            HorizontalDivider()
-            Text("SPACES",Modifier.padding(16.dp),style=MaterialTheme.typography.labelMedium)
+            HorizontalDivider(color=Theme.stroke)
+            Text("SPACES",Modifier.padding(16.dp),style=MaterialTheme.typography.labelMedium,color=Theme.textSecondary)
             for (m in AppStore.machines.filter { it.isSignedIn }) for (bot in m.bots) {
                 val profile = m.alerts.pulse.profiles[bot.name] ?: continue
                 for (space in profile.spaces.filter { it.visible }) NavigationDrawerItem({
@@ -57,14 +57,14 @@ fun WorkspaceMenu(close:()->Unit) {
                 },icon={ Text(space.symbol) })
             }
             NavigationDrawerItem({ Text("Create a space") },false,{ close(); showHub("Spaces") },icon={ Icon(Icons.Default.AddBox,null) })
-            HorizontalDivider()
-            Text("DEVICES",Modifier.padding(16.dp),style=MaterialTheme.typography.labelMedium)
+            HorizontalDivider(color=Theme.stroke)
+            Text("DEVICES",Modifier.padding(16.dp),style=MaterialTheme.typography.labelMedium,color=Theme.textSecondary)
             for (m in AppStore.machines) NavigationDrawerItem({ Text(m.label) },false,
                 { close(); Nav.push("device-"+m.id) { MachineDetailScreen(m) } },
                 icon={ Icon(Icons.Default.Computer,null) },badge={ MachineStatusDot(m.shownStatus) })
             NavigationDrawerItem({ Text("Add device") },false,{ close(); Nav.push("add-device") { AddMachineScreen() } },icon={ Icon(Icons.Default.Add,null) })
         }
-        HorizontalDivider()
+        HorizontalDivider(color=Theme.stroke)
         NavigationDrawerItem({ Text("Settings") },false,{ close(); Nav.push("settings") { SettingsScreen() } },icon={ Icon(Icons.Default.Settings,null) })
     }
 }

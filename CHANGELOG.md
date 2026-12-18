@@ -1,5 +1,17 @@
 # Changes
 
+## Build 28 · Shared control styling
+
+- Unify the home controls, drawer selection, navigation bars, search fields and chat composers. Keep the existing dock layout and iPhone keyboard dismissal. See [BUILD-28.md](BUILD-28.md).
+
+## Build 27 · iPhone search dismissal
+
+- On Bots and Chat, consume the first tap outside the focused search field. Keep the query and leave the underlying destination closed. See [BUILD-27.md](BUILD-27.md).
+
+## Build 26 · Home navigation styling
+
+- Restore the earlier stacked group and chat icons with a lighter floating tab selector. Preserve safe-area spacing, search and Capabilities. See [BUILD-26.md](BUILD-26.md).
+
 ## Build 25 hotfix · PulseView compiler workaround
 
 - Extract initial Space selection into a typed model method, and the reader startup task into a separate async method. Maintain ready-before-unfinished selection, explicit Space override, invalid Space dismissal, recovery and refresh. Keep all voice changes and existing build identifiers.

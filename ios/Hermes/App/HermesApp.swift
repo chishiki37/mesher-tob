@@ -171,6 +171,8 @@ struct RootView: View {
                         })
                 }
             }
+            .dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer &&
+                (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty))
             .sheet(isPresented:$adding) { AddMachineSheet() }
             .sheet(item:$device) { m in
                 NavigationStack {

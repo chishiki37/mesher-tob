@@ -60,19 +60,21 @@ struct WorkspaceMenu: View {
                 Spacer()
                 if count > 0 { Text(String(count)).font(.subheadline.monospacedDigit()) }
             }.padding(13).contentShape(Rectangle())
-                .foregroundStyle(selected ? Color.mint : Theme.textPrimary)
-                .background(selected ? Color.mint.opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:13))
+                .foregroundStyle(Theme.textPrimary)
+                .fontWeight(selected ? .semibold : .regular)
+                .background(selected ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
+                .accessibilityAddTraits(selected ? .isSelected : [])
         }.buttonStyle(.plain)
     }
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment:.leading) {
-                Color.black.opacity(0.48).ignoresSafeArea().onTapGesture { choose(.close) }
+                Color.black.opacity(0.30).ignoresSafeArea().onTapGesture { choose(.close) }
                 VStack(alignment:.leading,spacing:8) {
                     HStack {
                         Text("Hermes").font(.title.bold())
                         Spacer()
-                        Button { choose(.close) } label: { Image(systemName:"xmark").frame(width:44,height:44) }.accessibilityLabel("Close menu")
+                        Button { choose(.close) } label: { Image(systemName:"xmark").frame(width:44,height:44).floatingSurface(Circle()) }.accessibilityLabel("Close menu")
                     }.padding(.leading,14)
                     ScrollView {
                         VStack(alignment:.leading,spacing:3) {
@@ -98,7 +100,9 @@ struct WorkspaceMenu: View {
                                                     }
                                                     Spacer()
                                                 }.padding(13).contentShape(Rectangle())
-                                                    .background(selected ? Color.mint.opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:13))
+                                                    .fontWeight(selected ? .semibold : .regular)
+                                                    .background(selected ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
+                                                    .accessibilityAddTraits(selected ? .isSelected : [])
                                             }.buttonStyle(.plain)
                                         }
                                     }
@@ -123,7 +127,11 @@ struct WorkspaceMenu: View {
                     Divider()
                     row("Settings","gearshape",.settings)
                 }.padding(14).frame(width:min(360,geo.size.width * 0.85))
-                    .background(Theme.surface.ignoresSafeArea())
+                    .background {
+                        Rectangle().fill(.regularMaterial)
+                            .overlay(Theme.background.opacity(0.76))
+                            .ignoresSafeArea()
+                    }
                     .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { d in
                         if d.translation.width < -65 && abs(d.translation.height) < 60 { choose(.close) }
                     })

@@ -12,8 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
-import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,7 +73,6 @@ import app.hermes.android.vm.MachineStatus
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,7 +102,7 @@ fun BotsHomeScreen(openMenu: () -> Unit) {
             val count = AppStore.machines.sumOf { it.attention.size }
             if (count>0) TextButton({ Nav.push("attention") { AttentionInbox() } }) { Text("Needs attention ($count)") }
             Box {
-                IconButton({ create=true },Modifier.clip(CircleShape).background(Theme.surface)) {
+                IconButton({ create=true },Modifier.size(44.dp).floatingSurface()) {
                     Icon(Icons.Default.Add,"Create or organize",tint=Theme.textPrimary)
                 }
                 DropdownMenu(create,{ create=false }) {
@@ -169,17 +168,16 @@ fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, place
     Column(Modifier.widthIn(max=Theme.maxContentWidth).fillMaxWidth()
         .padding(horizontal=20.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         SearchBar(query,onChange,placeholder,
-            Modifier.shadow(6.dp,CircleShape).border(1.dp,Theme.strokeStrong,CircleShape),docked=true)
+            Modifier,docked=true)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.weight(1f).shadow(6.dp,CircleShape).clip(CircleShape)
-                .background(Theme.surface).border(1.dp,Theme.strokeStrong,CircleShape)
+            Row(Modifier.weight(1f).floatingSurface()
                 .selectableGroup().padding(4.dp),
                 horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                HomeTabButton("Bots",Icons.Default.SmartToy,selected==Nav.Tab.BOTS,Modifier.weight(1f)) {
+                HomeTabButton("Bots",Icons.Default.Groups,selected==Nav.Tab.BOTS,Modifier.weight(1f)) {
                     focus.clearFocus(); Nav.selectTab(Nav.Tab.BOTS)
                 }
-                HomeTabButton("Chat",Icons.Default.ChatBubbleOutline,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
+                HomeTabButton("Chat",Icons.Default.Forum,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
                     focus.clearFocus(); Nav.selectTab(Nav.Tab.CHATS)
                 }
             }
@@ -191,13 +189,15 @@ fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, place
 @Composable
 private fun HomeTabButton(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val color = if (selected) Theme.textPrimary else Theme.textSecondary
-    Row(modifier.clip(CircleShape).background(if (selected) Theme.surfaceRaised else Color.Transparent)
-        .selectable(selected=selected,role=Role.Tab,onClick=onClick).padding(horizontal=6.dp,vertical=4.dp)
-        .height(40.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-        Icon(icon,null,tint=color,modifier=Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(title,color=color,fontSize=14.sp,fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines=1,overflow=TextOverflow.Ellipsis)
+    Column(modifier.clip(CircleShape).background(if (selected) Theme.textPrimary.copy(alpha=0.09f) else Color.Transparent)
+        .selectable(selected=selected, role=Role.Tab, onClick=onClick)
+        .heightIn(min=48.dp).padding(horizontal=6.dp, vertical=3.dp),
+        verticalArrangement=Arrangement.Center, horizontalAlignment=Alignment.CenterHorizontally) {
+        Icon(icon, null, tint=color, modifier=Modifier.size(22.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(title, color=color, fontSize=12.sp, lineHeight=16.sp,
+            fontWeight=if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines=1, overflow=TextOverflow.Ellipsis)
     }
 }
 

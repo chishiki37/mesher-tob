@@ -150,8 +150,7 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
         chat.draft = text
         field = TextFieldValue(text, TextRange(text.length))
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Theme.surface)
-        .border(1.dp, Theme.stroke, RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth().floatingSurface(RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         error?.let { Text(it, color = Theme.danger, fontSize = 12.sp, modifier = Modifier.clickable { error = null }) }
         if (chat.attachments.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

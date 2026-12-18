@@ -464,7 +464,10 @@ func pill(_ title: String, style: PillStyle, action: @escaping () -> Void) -> so
         Text(title)
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16).padding(.vertical, 9)
-            .background(style == .primary ? Theme.textPrimary : Theme.surfaceRaised, in: Capsule())
+            .background {
+                if style == .primary { Capsule().fill(Theme.textPrimary) }
+                else { Color.clear.floatingSurface(Capsule(), raised: false) }
+            }
             .foregroundStyle(style == .primary ? Theme.onPrimary : Theme.textPrimary)
     }
     .buttonStyle(.plain)

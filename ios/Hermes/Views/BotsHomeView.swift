@@ -60,13 +60,13 @@ struct BotsHomeView: View {
                         Button { openSpace(HubRequest(.spaces)) } label: { Label("Create a space",systemImage:"plus.square") }
                         Button { organize = true } label: { Label("Organize bots",systemImage:"list.bullet") }
                     } label: {
-                        Image(systemName:"plus").font(.title3).frame(width:44,height:44).background(.thinMaterial,in:Circle())
+                        Image(systemName:"plus").font(.title3).frame(width:44,height:44)
                     }.accessibilityLabel("Create or organize")
                 }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .sheet(isPresented: $showInbox) { AttentionInbox() }
         .sheet(isPresented: $organize) { RosterSettings() }
         .task {
@@ -79,6 +79,53 @@ struct BotsHomeView: View {
         .sheet(isPresented: $showNewGroup) { NewGroupSheet() }
     }
 
+}
+
+/// Only the focused home search contributes a bounds anchor. Its dismiss action
+/// changes focus without clearing the query or forwarding a tap to a result.
+struct HomeSearchTarget {
+    let bounds: Anchor<CGRect>
+    let dismiss: () -> Void
+}
+
+struct HomeSearchPreference: PreferenceKey {
+    static var defaultValue: HomeSearchTarget? { nil }
+
+    static func reduce(value: inout HomeSearchTarget?, nextValue: () -> HomeSearchTarget?) {
+        if let target = nextValue() { value = target }
+    }
+}
+
+private struct OutsideSearchField: Shape {
+    let field: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        if field.intersects(rect) { path.addRect(field.intersection(rect)) }
+        return path
+    }
+}
+
+extension View {
+    /// Apply above the navigation stack so toolbar buttons and the bottom dock
+    /// also consume the first outside tap. Leave editing and Clear accessible.
+    func dismissHomeSearchOnOutsideTap(enabled: Bool) -> some View {
+        overlayPreferenceValue(HomeSearchPreference.self) { target in
+            if enabled, let target {
+                GeometryReader { proxy in
+                    Color.clear
+                        .contentShape(OutsideSearchField(field: proxy[target.bounds]), eoFill: true)
+                        .onTapGesture { target.dismiss() }
+                        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { _ in
+                            target.dismiss()
+                        })
+                        .accessibilityHidden(true)
+                }
+                .transition(.identity)
+            }
+        }
+    }
 }
 
 /// Shared bottom controls for the Bots and Chat lists. Safe-area insets keep rows
@@ -107,18 +154,19 @@ struct HomeDock: View {
                 }
             }
             .padding(.leading,18).padding(.trailing,8).frame(minHeight:50)
-            .background(.regularMaterial,in:Capsule()).overlay(Capsule().stroke(Theme.strokeStrong))
-            .shadow(color:.black.opacity(0.09),radius:8,y:3)
+            .floatingSurface(Capsule())
+            .anchorPreference(key: HomeSearchPreference.self, value: .bounds) { bounds in
+                guard searching else { return nil }
+                return HomeSearchTarget(bounds: bounds, dismiss: { searching = false })
+            }
 
             HStack(spacing:12) {
                 HStack(spacing:4) {
-                    tabButton(.bots, title:"Bots", icon:"face.smiling")
-                    tabButton(.chats, title:"Chat", icon:"bubble.left")
+                    tabButton(.bots, title:"Bots", icon:"person.2.fill")
+                    tabButton(.chats, title:"Chat", icon:"bubble.left.and.bubble.right.fill")
                 }
                 .padding(4)
-                .background(.regularMaterial,in:Capsule())
-                .overlay(Capsule().stroke(Theme.strokeStrong))
-                .shadow(color:.black.opacity(0.09),radius:8,y:3)
+                .floatingSurface(Capsule())
                 CapabilitiesButton { searching = false; capabilities() }
             }
         }
@@ -134,13 +182,15 @@ struct HomeDock: View {
             searching = false
             selectTab(tab)
         } label: {
-            Label(title,systemImage:icon)
-                .font(.subheadline.weight(active ? .semibold : .medium))
-                .lineLimit(1).minimumScaleFactor(0.75)
-                .frame(maxWidth:.infinity,minHeight:44)
-                .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
-                .background(active ? Theme.surfaceRaised : Color.clear,in:Capsule())
-                .contentShape(Capsule())
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 19)).accessibilityHidden(true)
+                Text(title).font(.caption.weight(active ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+            .background(active ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -646,6 +696,7 @@ private struct NewBotSheet: View {
             .background(Theme.background)
             .navigationTitle("New bot")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -730,6 +781,7 @@ struct NewGroupSheet: View {
             .background(Theme.background)
             .navigationTitle("New group")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -812,6 +864,7 @@ struct AttentionInbox: View {
                 }.padding()
             }
             .navigationTitle("Needs attention")
+            .workspaceBar()
             .toolbar { Button("Done") { dismiss() } }
             .task { for m in store.machines { await m.refreshApprovals() } }
             .refreshable { for m in store.machines { await m.refreshApprovals() } }
@@ -847,6 +900,7 @@ private struct RosterSettings: View {
                 }
             }
             .navigationTitle("Organize bots")
+            .workspaceBar()
             .toolbar { Button("Done") { dismiss() } }
         }
     }

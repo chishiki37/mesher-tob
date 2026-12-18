@@ -370,7 +370,7 @@ struct AlertSettings: View {
                 }
                 if !alerts.status.isEmpty { Text(alerts.status).font(.footnote) }
             }
-        }.navigationTitle("Notifications and tasks")
+        }.navigationTitle("Notifications and tasks").workspaceBar()
     }
     private func row(_ event: AlertEntry) -> some View {
         Button { PushRouter.shared.target = event } label: {

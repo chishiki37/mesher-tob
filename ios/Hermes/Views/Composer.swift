@@ -148,8 +148,7 @@ struct Composer: View {
             }
         }
         .padding(12)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.stroke))
+        .floatingSurface(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .animation(.snappy, value: chat.isStreaming)
         .animation(.snappy, value: chat.attachments.count)
         .animation(.snappy, value: chat.queuedMessages.count)
