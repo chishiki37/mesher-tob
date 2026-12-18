@@ -67,30 +67,39 @@ struct WorkspaceMenu: View {
         }.buttonStyle(.plain)
     }
     private var workspaceSpaceRows: some View {
-                            ForEach(store.machines.filter(\.isSignedIn)) { device in
-                                ForEach(device.bots) { bot in
-                                    if let profile = device.alerts.pulse.profiles[bot.name] {
-                                        ForEach(profile.spaces.filter { $0.visible }) { space in
-                                            let selected = current?.bot?.id == bot.id && current?.spaceID == space.id
-                                            Button { choose(selected ? .close : .hub(HubRequest(.reader,bot:bot,spaceID:space.id))) } label: {
-                                                HStack(spacing:16) {
-                                                    Text(space.symbol).frame(width:24)
-                                                    VStack(alignment:.leading) {
-                                                        Text(space.name).lineLimit(1)
-                                                        if store.machines.count > 1 || bot.id != device.pulseDefault?.id {
-                                                            Text(device.label+" · "+bot.displayName).font(.caption).foregroundStyle(.secondary)
-                                                        }
-                                                    }
-                                                    Spacer()
-                                                }.padding(13).contentShape(Rectangle())
-                                                    .fontWeight(selected ? .semibold : .regular)
-                                                    .background(selected ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
-                                                    .accessibilityAddTraits(selected ? .isSelected : [])
-                                            }.buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
+        ForEach(store.machines.filter(\.isSignedIn)) { device in
+            workspaceDeviceSpaces(device)
+        }
+    }
+    private func workspaceDeviceSpaces(_ device: Machine) -> some View {
+        ForEach(device.bots) { bot in
+            workspaceBotSpaces(device, bot)
+        }
+    }
+    @ViewBuilder private func workspaceBotSpaces(_ device: Machine, _ bot: Bot) -> some View {
+        if let profile = device.alerts.pulse.profiles[bot.name] {
+            ForEach(profile.spaces.filter { $0.visible }) { space in
+                workspaceSpaceRow(device, bot, space)
+            }
+        }
+    }
+    private func workspaceSpaceRow(_ device: Machine, _ bot: Bot, _ space: PulseSpace) -> some View {
+        let selected = current?.bot?.id == bot.id && current?.spaceID == space.id
+        return Button { choose(selected ? .close : .hub(HubRequest(.reader,bot:bot,spaceID:space.id))) } label: {
+            HStack(spacing:16) {
+                Text(space.symbol).frame(width:24)
+                VStack(alignment:.leading) {
+                    Text(space.name).lineLimit(1)
+                    if store.machines.count > 1 || bot.id != device.pulseDefault?.id {
+                        Text(device.label+" · "+bot.displayName).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+            }.padding(13).contentShape(Rectangle())
+                .fontWeight(selected ? .semibold : .regular)
+                .background(selected ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain)
     }
     var body: some View {
         GeometryReader { geo in
