@@ -70,12 +70,12 @@ struct BotChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .workspaceBar()
+        .chatBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { showEditor = true } label: {
                     HStack(spacing: 8) {
-                        BotAvatar(bot: currentBot, size: 28)
+                        LiveBotAvatar(bot: currentBot, size: 28, active: botIsBusy)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(isSideChat ? (chat?.title ?? initialTitle ?? "New chat") : currentBot.displayName)
                                 .font(.subheadline.weight(.semibold))
@@ -87,6 +87,8 @@ struct BotChatView: View {
                                 .lineLimit(1)
                         }
                     }
+                    .padding(.leading, 6).padding(.trailing, 14).padding(.vertical, 5)
+                    .floatingChrome(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -103,9 +105,11 @@ struct BotChatView: View {
                     Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
                     Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .legacyFloatingChrome(Circle())
                 }
                 .accessibilityLabel("Chat options")
             }
@@ -136,6 +140,9 @@ struct BotChatView: View {
     }
 
     private var currentBot: Bot { store.bot(bot) }
+
+    /// The header face moves livelier while the bot works or talks.
+    private var botIsBusy: Bool { chat?.isStreaming == true || voice.isSpeaking || voice.isListening }
 
     private var subtitle: String {
         if voice.conversationMode { return voice.isSpeaking ? "speaking…" : voice.isListening ? "listening…" : "voice" }

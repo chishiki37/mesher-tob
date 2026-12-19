@@ -9,6 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -112,10 +115,36 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }
 
-    Column(Modifier.fillMaxSize().background(Theme.background).navigationBarsPadding().imePadding()) {
-        TopBar("", onBack = { Nav.back() }, titleContent = {
+    // The header floats over the conversation, which scrolls under its fade.
+    val headerTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ChatBarHeight
+    val busy = chat?.isStreaming == true || Voice.isSpeaking || Voice.isListening
+    Box(Modifier.fillMaxSize().background(Theme.background)) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+        if (chat == null) { Spacer(Modifier.weight(1f)); return@Column }
+
+        // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
+        val panelSource = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
+        BrowserLinks(chat.browser) {
+            val panelShown = !chat.artifacts.isEmpty && panelSource != null
+            if (panelShown) Spacer(Modifier.height(headerTop))
+            ArtifactPanel(chat.artifacts, panelSource)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (chat.messages.isEmpty() && !chat.isLoading) {
+                    Box(Modifier.padding(top = if (panelShown) 0.dp else headerTop)) { BotEmptyState(current, isSideChat) { chat.draft = it } }
+                } else {
+                    MessageList(chat, topPadding = if (panelShown) 0.dp else headerTop)
+                }
+                if (chat.isLoading) Spinner(24.dp)
+            }
+        }
+        androidx.compose.runtime.key(chat) {
+            BrowserWindow(chat.browser) { result -> AppScope.launch { chat.sendBrowserResult(result) } }
+        }
+        BottomStack(chat, current)
+    }
+        ChatTopBar(onBack = { Nav.back() }, titleContent = {
             Row(Modifier.clickable { Nav.push("editor-${current.id}") { BotEditorScreen(current) } }, verticalAlignment = Alignment.CenterVertically) {
-                BotAvatar(current, 30.dp)
+                LiveBotAvatar(current, 28.dp, active = busy)
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(if (isSideChat) chat?.title ?: initialTitle ?: "New chat" else current.displayName,
@@ -125,7 +154,7 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
             }
         }) {
             Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Chat options", tint = Theme.textPrimary) }
+                IconButton({ menu = true }, modifier = Modifier.size(44.dp).floatingSurface()) { Icon(Icons.Default.MoreVert, "Chat options", tint = Theme.textPrimary) }
                 DropdownMenu(menu, { menu = false }, containerColor = Theme.surface) {
                     DropdownMenuItem({ Text("Follow-ups") }, {
                         menu = false
@@ -151,26 +180,6 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
                 }
             }
         }
-
-        if (chat == null) { Spacer(Modifier.weight(1f)); return@Column }
-
-        // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
-        val panelSource = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
-        BrowserLinks(chat.browser) {
-            ArtifactPanel(chat.artifacts, panelSource)
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (chat.messages.isEmpty() && !chat.isLoading) {
-                    BotEmptyState(current, isSideChat) { chat.draft = it }
-                } else {
-                    MessageList(chat)
-                }
-                if (chat.isLoading) Spinner(24.dp)
-            }
-        }
-        androidx.compose.runtime.key(chat) {
-            BrowserWindow(chat.browser) { result -> AppScope.launch { chat.sendBrowserResult(result) } }
-        }
-        BottomStack(chat, current)
     }
 }
 
@@ -256,7 +265,7 @@ private fun BotEmptyState(bot: Bot, isSideChat: Boolean, onPick: (String) -> Uni
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageList(chat: BotChat) {
+private fun MessageList(chat: BotChat, topPadding: androidx.compose.ui.unit.Dp = 0.dp) {
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
@@ -278,7 +287,8 @@ private fun MessageList(chat: BotChat) {
         LocalArtifactBook provides chat.artifacts) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topPadding)) {
             if (chat.earlierCursor != null) item(key = "earlier") {
                 Row(Modifier.fillMaxWidth().clickable { scope.launch { chat.loadEarlier() } }.padding(12.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

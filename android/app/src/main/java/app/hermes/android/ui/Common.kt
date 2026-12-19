@@ -1,5 +1,11 @@
 package app.hermes.android.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.graphicsLayer
 import app.hermes.android.model.AvatarShape
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeJoin
@@ -114,6 +120,36 @@ fun TopBar(
             }
         }
         actions()
+    }
+}
+
+/** Height of a chat's floating header, below the status bar. */
+val ChatBarHeight = 64.dp
+
+/**
+ * A chat's header: no solid bar. Back, the title pill and the actions float over the conversation, which
+ * scrolls under a soft fade at the top of the screen. Lay it over the chat and pad the content by
+ * status bar + [ChatBarHeight].
+ */
+@Composable
+fun ChatTopBar(onBack: () -> Unit, titleContent: @Composable RowScope.() -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    Box(
+        Modifier.fillMaxWidth().background(Brush.verticalGradient(
+            0f to Theme.background.copy(alpha = 0.96f), 0.55f to Theme.background.copy(alpha = 0.78f), 1f to Theme.background.copy(alpha = 0f)
+        )).windowInsetsPadding(WindowInsets.statusBars).height(ChatBarHeight).padding(horizontal = 8.dp),
+    ) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp).floatingSurface()) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Theme.textPrimary)
+            }
+            Spacer(Modifier.weight(1f))
+            actions()
+        }
+        Row(
+            Modifier.align(Alignment.Center).widthIn(max = 250.dp).floatingSurface(RoundedCornerShape(50))
+                .padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, content = titleContent,
+        )
     }
 }
 
@@ -319,6 +355,49 @@ fun BotAvatar(bot: Bot, size: Dp = 40.dp) {
     }
 }
 
+/**
+ * A bot's face that feels alive in a chat's header: slow breathing, a blink every few seconds, a livelier bob
+ * while the bot is replying, listening or speaking. Still when animations are turned off in system settings.
+ * The clock is read only in layer and draw lambdas, so it redraws without recomposing.
+ */
+@Composable
+fun LiveBotAvatar(bot: Bot, size: Dp, active: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val still = remember {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    if (still) { BotAvatar(bot, size); return }
+    val clock = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (true) withFrameNanos { clock.floatValue = (it - start) / 1_000_000_000f }
+    }
+    val img = AppStore.machine(bot.machineID)?.avatars?.get(bot.name)
+    Box(Modifier.size(size).graphicsLayer {
+        val t = clock.floatValue
+        val speed = if (active) 6f else 1.9f
+        val stretch = (if (active) 0.06f else 0.035f) * kotlin.math.sin(t * speed)
+        scaleX = 1f - stretch * 0.5f
+        scaleY = 1f + stretch
+        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+        translationY = -(if (active) 1.6f else 0.6f) * (1f + kotlin.math.cos(t * speed)) * density
+        rotationZ = if (active) 5f * kotlin.math.sin(t * 3.1f) else 1.5f * kotlin.math.sin(t * 0.7f)
+    }) {
+        if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+        else BotFace(bot.shape, Color(bot.accent), size) { blinkAt(clock.floatValue) }
+    }
+}
+
+/** Eye openness: a quick blink every 3.7 s, a double blink every third time. */
+private fun blinkAt(t: Float): Float {
+    val period = 3.7f
+    val half = 0.07f
+    val phase = t % period
+    fun closed(at: Float): Float { val d = kotlin.math.abs(phase - at) / half; return if (d < 1f) d else 1f }
+    val double = (t / period).toInt() % 3 == 0
+    return minOf(closed(period - 0.2f), if (double) closed(period - 0.45f) else 1f)
+}
+
 /** A plain round face, for someone with no bot record. */
 @Composable
 fun BlobFace(color: Color, size: Dp) = BotFace(AvatarShape.CIRCLE, color, size)
@@ -342,8 +421,9 @@ private fun shapePath(shape: AvatarShape): Path = shapePaths.getOrPut(shape) {
 private fun isDark(c: Color): Boolean = 0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue < 110f / 255f
 
 @Composable
-fun BotFace(shape: AvatarShape, color: Color, size: Dp) {
+fun BotFace(shape: AvatarShape, color: Color, size: Dp, blink: () -> Float = { 1f }) {
     Canvas(Modifier.size(size)) {
+        val open = blink().coerceIn(0.12f, 1f)
         val k = this.size.minDimension / 40f
         scale(k, k, pivot = Offset.Zero) {
             val body = shapePath(shape)
@@ -357,8 +437,8 @@ fun BotFace(shape: AvatarShape, color: Color, size: Dp) {
             val hl = if (dark) Color(0x99000000) else Color(0xD9FFFFFF)
             val y = if (shape == AvatarShape.CLOUD) 22f else 17.2f
             for (x in listOf(15.4f, 24.6f)) {
-                drawOval(eye, topLeft = Offset(x - 2.2f, y - 2.3f), size = Size(4.4f, 4.6f))
-                drawCircle(hl, radius = 0.65f, center = Offset(x - 0.6f, y - 0.7f))
+                drawOval(eye, topLeft = Offset(x - 2.2f, y - 2.3f * open), size = Size(4.4f, 4.6f * open))
+                if (open > 0.6f) drawCircle(hl, radius = 0.65f, center = Offset(x - 0.6f, y - 0.7f))
             }
         }
     }

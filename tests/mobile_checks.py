@@ -521,6 +521,22 @@ class MobileChecks(unittest.TestCase):
             self.assertIn("modelCatalog()", create)
             self.assertIn('params["provider"]', create)
 
+    def test_chat_header_floats_with_live_avatar(self):
+        ios_chat = (ios / "Views/BotChatView.swift").read_text()
+        self.assertIn(".chatBar()", ios_chat)
+        self.assertNotIn(".workspaceBar()", ios_chat)
+        self.assertIn("LiveBotAvatar(bot: currentBot", ios_chat)
+        self.assertIn("accessibilityReduceMotion", (ios / "Views/BotsHomeView.swift").read_text())
+        kt_chat = (android / "ui/BotChatScreen.kt").read_text()
+        self.assertIn("ChatTopBar(", kt_chat)
+        self.assertNotIn('TopBar("", onBack', kt_chat)
+        self.assertIn("LiveBotAvatar(current", kt_chat)
+        self.assertIn("ANIMATOR_DURATION_SCALE", (android / "ui/Common.kt").read_text())
+
+    def test_new_bot_model_choice(self):
+        self.assertIn('Picker("Model", selection: $modelChoice)', (ios / "Views/BotsHomeView.swift").read_text())
+        self.assertIn('FormRow("Model", modelChoice?.second', (android / "ui/BotsHome.kt").read_text())
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

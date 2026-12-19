@@ -1,5 +1,7 @@
 package app.hermes.android.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.ui.graphics.Color
 import app.hermes.android.core.get
@@ -344,6 +346,15 @@ fun NewBotScreen() {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val slug = name.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
+    // null = the machine's default model; otherwise (provider, model).
+    var modelChoice by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var catalog by remember { mutableStateOf<app.hermes.android.vm.ModelCatalog?>(null) }
+    var showModels by remember { mutableStateOf(false) }
+    LaunchedEffect(machineID) {
+        catalog = null; modelChoice = null
+        val m = machineID?.let { AppStore.machine(it) } ?: return@LaunchedEffect
+        catalog = try { m.modelCatalog() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+    }
 
     OverlayScreen("New bot", closeIsBack = false, actions = {
         TextButton(enabled = slug.isNotEmpty() && !busy, onClick = {
@@ -355,8 +366,12 @@ fun NewBotScreen() {
                     if (description.isNotEmpty()) params["description"] = description
                     if (soul.isNotEmpty()) params["soul"] = soul
                     // A new profile otherwise starts on Hermes's built-in default, not the machine's chosen default model.
-                    try {
-                        val current = m.modelCatalog()
+                    val chosen = modelChoice
+                    if (chosen != null) {
+                        params["provider"] = chosen.first
+                        params["model"] = chosen.second
+                    } else try {
+                        val current = catalog ?: m.modelCatalog()
                         if (current.currentModel.isNotEmpty() && current.currentProvider.isNotEmpty()) {
                             params["model"] = current.currentModel
                             params["provider"] = current.currentProvider
@@ -384,6 +399,25 @@ fun NewBotScreen() {
                 Text("Creates a Hermes profile with its own memory, skills, routines and Bot Chat.", color = Theme.textTertiary, fontSize = 12.sp)
             }
             MachinePicker(machineID) { machineID = it }
+            val defaultLabel = catalog?.currentModel?.takeIf { it.isNotEmpty() }?.let { "Machine default ($it)" } ?: "Machine default"
+            FormSection {
+                FormRow("Model", modelChoice?.second ?: defaultLabel, chevron = true, onClick = { showModels = !showModels })
+                if (showModels) {
+                    FormDivider()
+                    FormRow(defaultLabel, onClick = { modelChoice = null; showModels = false }) {
+                        if (modelChoice == null) Icon(Icons.Default.Check, null, tint = Theme.textPrimary)
+                    }
+                    for (p in catalog?.providers.orEmpty().filter { it.authenticated && it.models.isNotEmpty() }) {
+                        Text(p.name.uppercase(), color = Theme.textTertiary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp))
+                        for (model in p.models) {
+                            FormRow(model, onClick = { modelChoice = p.slug to model; showModels = false }) {
+                                if (modelChoice == (p.slug to model)) Icon(Icons.Default.Check, null, tint = Theme.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text("PERSONALITY (SOUL.md, OPTIONAL)", color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))

@@ -533,11 +533,60 @@ struct AvatarBodyShape: Shape {
     }
 }
 
+/// A bot's face that feels alive in a chat's header: slow breathing, a blink every few seconds, a livelier
+/// bob while the bot is replying, listening or speaking. Still for people who turned on Reduce Motion.
+struct LiveBotAvatar: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let bot: Bot
+    var size: CGFloat = 30
+    var active = false
+
+    var body: some View {
+        if reduceMotion {
+            BotAvatar(bot: bot, size: size)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let speed = active ? 6.0 : 1.9
+                let breath = sin(t * speed)
+                let stretch = (active ? 0.06 : 0.035) * breath
+                face(blink: Self.blink(at: t))
+                    .scaleEffect(x: 1 - stretch * 0.5, y: 1 + stretch, anchor: .bottom)
+                    .offset(y: -(active ? 1.6 : 0.6) * (1 + sin(t * speed + .pi / 2)))
+                    .rotationEffect(.degrees(active ? 5 * sin(t * 3.1) : 1.5 * sin(t * 0.7)))
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Eye openness: a quick blink every 3.7 s, a double blink every third time.
+    static func blink(at t: Double) -> CGFloat {
+        let period = 3.7, half = 0.07
+        let phase = t.truncatingRemainder(dividingBy: period)
+        func closed(_ at: Double) -> CGFloat { let d = abs(phase - at) / half; return d < 1 ? CGFloat(d) : 1 }
+        let double = Int(t / period) % 3 == 0
+        return min(closed(period - 0.2), double ? closed(period - 0.45) : 1)
+    }
+
+    @ViewBuilder private func face(blink: CGFloat) -> some View {
+        if let img = store.machine(bot.machineID)?.avatars[bot.name] {
+            Image(uiImage: img).resizable().interpolation(.medium).scaledToFill()
+                .frame(width: size, height: size).clipShape(Circle())
+        } else {
+            BotFace(shape: bot.shape, color: bot.accentRGB, size: size, blink: blink)
+        }
+    }
+}
+
 /// Shape + colour + the desktop's eyes.
 struct BotFace: View {
     let shape: AvatarShape
     let color: AvatarRGB
     let size: CGFloat
+    /// Eye openness, 1 open to 0 shut (for blinking).
+    var blink: CGFloat = 1
 
     var body: some View {
         let k = size / 40
@@ -550,8 +599,11 @@ struct BotFace: View {
                 AvatarBodyShape(kind: shape).stroke(color.color, style: StrokeStyle(lineWidth: 3 * k, lineJoin: .round))
             }
             ForEach([15.4, 24.6] as [CGFloat], id: \.self) { x in
-                Ellipse().fill(eye).frame(width: 4.4 * k, height: 4.6 * k).offset(x: (x - 2.2) * k, y: (y - 2.3) * k)
-                Circle().fill(hl).frame(width: 1.3 * k, height: 1.3 * k).offset(x: (x - 1.25) * k, y: (y - 1.35) * k)
+                let open = max(blink, 0.12)
+                Ellipse().fill(eye).frame(width: 4.4 * k, height: 4.6 * k * open).offset(x: (x - 2.2) * k, y: (y - 2.3 * open) * k)
+                if blink > 0.6 {
+                    Circle().fill(hl).frame(width: 1.3 * k, height: 1.3 * k).offset(x: (x - 1.25) * k, y: (y - 1.35) * k)
+                }
             }
         }
         .frame(width: size, height: size, alignment: .topLeading)
@@ -659,6 +711,9 @@ private struct NewBotSheet: View {
     @State private var look = AvatarShape.random()
     @State private var busy = false
     @State private var error: String?
+    /// "" = the machine's default model; otherwise "<provider>|<model>".
+    @State private var modelChoice = ""
+    @State private var catalog: (providers: [ModelProvider], currentModel: String, currentProvider: String)?
 
     private var slug: String {
         name.lowercased().replacingOccurrences(of: #"[^a-z0-9_-]+"#, with: "-", options: .regularExpression)
@@ -683,6 +738,16 @@ private struct NewBotSheet: View {
                     TextField("What is this bot for?", text: $description, axis: .vertical)
                         .lineLimit(2...4)
                     MachinePicker(selection: $machineID)
+                    Picker("Model", selection: $modelChoice) {
+                        Text(catalog.map { $0.currentModel.isEmpty ? "Machine default" : "Machine default (\($0.currentModel))" }
+                             ?? "Machine default").tag("")
+                        ForEach(catalog?.providers.filter { $0.authenticated && !$0.models.isEmpty } ?? []) { p in
+                            Section(p.name) {
+                                ForEach(p.models, id: \.self) { m in Text(m).tag(p.slug + "|" + m) }
+                            }
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
                 } footer: {
                     Text("Creates a Hermes profile with its own memory, skills, routines and Bot Chat.")
                 }
@@ -711,6 +776,11 @@ private struct NewBotSheet: View {
         .tint(Theme.textPrimary)
         .presentationBackground(Theme.background)
         .onAppear { machineID = machineID ?? store.machines.first(where: \.isConnected)?.id }
+        .task(id: machineID) {
+            catalog = nil; modelChoice = ""
+            guard let m = machineID.flatMap(store.machine) else { return }
+            catalog = try? await m.modelCatalog()
+        }
     }
 
     private func create() async {
@@ -722,9 +792,17 @@ private struct NewBotSheet: View {
             if !description.isEmpty { params["description"] = description }
             if !soul.isEmpty { params["soul"] = soul }
             // A new profile otherwise starts on Hermes's built-in default, not the machine's chosen default model.
-            if let current = try? await m.modelCatalog(), !current.currentModel.isEmpty, !current.currentProvider.isEmpty {
-                params["model"] = current.currentModel
-                params["provider"] = current.currentProvider
+            let picked = modelChoice.split(separator: "|", maxSplits: 1).map(String.init)
+            if picked.count == 2 {
+                params["provider"] = picked[0]
+                params["model"] = picked[1]
+            } else {
+                var current = catalog
+                if current == nil { current = try? await m.modelCatalog() }
+                if let current, !current.currentModel.isEmpty, !current.currentProvider.isEmpty {
+                    params["model"] = current.currentModel
+                    params["provider"] = current.currentProvider
+                }
             }
             let res = try await m.gateway.request("profiles.create", params, timeout: 180)
             // The bot exists now; a failed look write just leaves it on its default face.

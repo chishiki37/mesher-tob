@@ -139,4 +139,50 @@ extension View {
     func workspaceBar() -> some View {
         toolbarBackground(.thinMaterial, for: .navigationBar)
     }
+
+    /// Chats: no solid bar. The toolbar controls float over the conversation, which scrolls under a soft,
+    /// blurred fade at the top of the screen.
+    func chatBar() -> some View {
+        toolbarBackground(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) { ChatTopFade() }
+    }
+
+    /// A floating control surface: Liquid Glass on iOS 26 and later, frosted material before.
+    func floatingChrome<S: Shape>(_ shape: S) -> some View { modifier(FloatingChrome(shape: shape)) }
+
+    /// Material behind a toolbar control only where the system doesn't already draw glass (before iOS 26).
+    func legacyFloatingChrome<S: Shape>(_ shape: S) -> some View { modifier(FloatingChrome(shape: shape, legacyOnly: true)) }
+}
+
+struct FloatingChrome<S: Shape>: ViewModifier {
+    let shape: S
+    var legacyOnly = false
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if legacyOnly { return AnyView(content) }
+            return AnyView(content.glassEffect(.regular.interactive(), in: shape))
+        }
+        #endif
+        return AnyView(content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.stroke(Theme.stroke, lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.08), radius: 10, y: 3))
+    }
+}
+
+/// The top of a chat: the conversation blurs and fades out under the floating controls.
+struct ChatTopFade: View {
+    var body: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .overlay(Theme.background.opacity(0.55))
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.55),
+                                         .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            .frame(height: 24)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 }
