@@ -481,6 +481,15 @@ class MobileChecks(unittest.TestCase):
             self.assertIn("loadedSoul", code)
             self.assertIn("Hermes asked before applying this change", code)
 
+    def test_space_recovery_matches_android(self):
+        code = (ios / "App/Pulse.swift").read_text()
+        recover = code.split("func recover(", 1)[1].split("\n    }\n", 1)[0]
+        self.assertIn("snapshotReady(snap)", recover)
+        self.assertIn("fullTranscript(", recover)
+        self.assertNotIn("limit:40),", recover)
+        self.assertIn("trimmingCharacters", code.split("func matchesGenerationPrompt(", 1)[1][:300])
+        self.assertIn("request.prompt.trimmingCharacters", (ios / "ViewModels/BotChat.swift").read_text())
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

@@ -149,3 +149,9 @@ precondition(!ArtifactLogic.isPreviewable("~/.hermes/profiles/default/.env"))
 precondition(!ArtifactLogic.isPreviewable("~/.hermes/.env.local"))
 precondition(!ArtifactLogic.isPreviewable("/home/me/.hermes/auth.json"))
 precondition(!ArtifactLogic.isPreviewable("/home/me/.ssh/id_ed25519.pub"))
+
+// A space with no corrections ends its prompt in "Corrections: "; the stored transcript drops that space.
+let fresh = PulseSpace(name: "AI News", interests: "AI models\nResearch\nProduct releases")
+precondition(fresh.oneTimePrompt(web: true).hasSuffix(" "))
+precondition(fresh.matchesGenerationPrompt(fresh.oneTimePrompt(web: true).trimmingCharacters(in: .whitespacesAndNewlines)))
+precondition(!fresh.matchesGenerationPrompt("Why hasn't this been added to the space yet?"))

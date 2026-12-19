@@ -349,7 +349,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     private fun saveSpaceReply(reply:String) {
         val req=spaceRequest ?: return
         val m=machine ?: return
-        if (!m.isSignedIn || m.cacheID!=cacheID || reply.isBlank() || messages.lastOrNull { it.role==Role.USER }?.text!=req.prompt) return
+        if (!m.isSignedIn || m.cacheID!=cacheID || reply.isBlank() || messages.lastOrNull { it.role==Role.USER }?.text?.trim()!=req.prompt.trim()) return
         val profile=m.alerts.pulse.profiles[bot.name] ?: return
         val items=profile.spaces.map { space ->
             if (space.id==req.id && digest(space.summary)==req.signature && req.session!=null && space.pendingSession==req.session)

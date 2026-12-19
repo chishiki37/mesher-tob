@@ -354,7 +354,8 @@ final class BotChat: Identifiable {
 
     private func saveSpaceReply(_ reply:String) {
         guard let request = spaceRequest, let m = machine, m.isSignedIn, m.cacheID == cacheID,
-              messages.last(where:{ $0.role == .user })?.text == request.prompt,
+              messages.last(where:{ $0.role == .user })?.text.trimmingCharacters(in:.whitespacesAndNewlines)
+                == request.prompt.trimmingCharacters(in:.whitespacesAndNewlines),
               !reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               var profile = m.alerts.pulse.profiles[bot.name],
               let index = profile.spaces.firstIndex(where:{ $0.id == request.id && digest($0.summary) == request.signature && $0.pendingSession == request.session && request.session != nil }) else { return }
