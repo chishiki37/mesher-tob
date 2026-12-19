@@ -374,6 +374,13 @@ struct ModelPickerSheet: View {
             .background(Theme.background)
             .navigationTitle(chat == nil ? "Model for \(bot.displayName)" : "Chat model")
             .disabled(saving)
+            .overlay(alignment: .top) {
+                if saving {
+                    HStack(spacing: 8) { ProgressView(); Text("Switching model…").font(.footnote) }
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Theme.surface, in: Capsule()).padding(.top, 8)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
@@ -387,9 +394,11 @@ struct ModelPickerSheet: View {
         .tint(Theme.textPrimary)
         .presentationBackground(Theme.background)
         .task {
+            // Show the last list at once; the fresh one replaces it when it arrives.
+            if let cached = machine?.cachedModelOptions[bot.name], !cached.isEmpty { providers = cached; loading = false }
             defer { loading = false }
             do { providers = try await machine?.modelOptions(for: bot) ?? [] }
-            catch { self.error = error.localizedDescription }
+            catch { if providers.isEmpty { self.error = error.localizedDescription } }
         }
     }
 

@@ -225,20 +225,22 @@ final class BotChat: Identifiable {
         let target = reset ? "reset" : model + "|" + provider
         var payload: [String: Any] = reset ? ["model": "reset"] : ["model": model, "provider": provider]
         if confirmed, let pending = modelConfirmation, pending.target == target { payload["confirm"] = pending.token }
-        let requestID = UUID().uuidString.lowercased()
         var result: JSONValue = .null
         for attempt in 0..<2 {
-            let snap = try await gateway.request("session.resume", ["session_id": sid, "profile": bot.name,
-                                                                    "source": "gui", "omit_messages": true])
+            let requestID = UUID().uuidString.lowercased()
+            let snap = try await afterReconnect { try await gateway.request("session.resume", ["session_id": sid, "profile": self.bot.name,
+                                                                                          "source": "gui", "omit_messages": true]) }
             guard let revision = snap["revision"]?.double, let generation = snap["execution_generation"]?.double else {
                 throw GatewayClient.RPCError(code: -1, message: "Couldn't read this chat's state. Refresh and try again.")
             }
             self.generation = Int(generation)
+            // Identical params on a resend: the owner answers an exact retry with its stored receipt, never twice.
+            let params: [String: Any] = [
+                "session_id": sid, "profile": bot.name, "request_id": requestID, "operation": "model",
+                "expected_revision": Int(revision), "expected_generation": Int(generation), "payload": payload
+            ]
             do {
-                result = try await gateway.request("session.mutate", [
-                    "session_id": sid, "profile": bot.name, "request_id": requestID, "operation": "model",
-                    "expected_revision": Int(revision), "expected_generation": Int(generation), "payload": payload
-                ])
+                result = try await afterReconnect { try await gateway.request("session.mutate", params) }
                 break
             } catch let e as GatewayClient.RPCError where attempt == 0 &&
                         (e.message.contains("revision_conflict") || e.message.contains("stale_generation")) {
@@ -256,6 +258,17 @@ final class BotChat: Identifiable {
         }
         modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model
         return nil
+    }
+
+    /// Runs `send`; if the connection dropped while it waited (code -2), waits for the reconnect and sends it once more.
+    private func afterReconnect(_ send: () async throws -> JSONValue) async throws -> JSONValue {
+        do { return try await send() }
+        catch let e as GatewayClient.RPCError where e.code == -2 {
+            guard let machine, await machine.waitUntilConnected() else {
+                throw GatewayClient.RPCError(code: -2, message: "Lost the connection to \(machine?.label ?? "Hermes"). Try again when it's back.")
+            }
+            return try await send()
+        }
     }
 
     private func ensureSession() async throws -> String {

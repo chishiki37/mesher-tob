@@ -231,18 +231,19 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val target = if (reset) "reset" else "$model|$provider"
         val payload = if (reset) mutableMapOf<String, Any?>("model" to "reset") else mutableMapOf<String, Any?>("model" to model, "provider" to provider)
         modelConfirmation?.takeIf { confirmed && it.first == target }?.let { payload["confirm"] = it.second }
-        val requestID = java.util.UUID.randomUUID().toString()
         var result: JsonElement? = null
         for (attempt in 0..1) {
-            val snap = gw.request("session.resume", mapOf("session_id" to sid, "profile" to bot.name, "source" to "gui", "omit_messages" to true))
+            val requestID = java.util.UUID.randomUUID().toString()
+            val snap = afterReconnect { gw.request("session.resume", mapOf("session_id" to sid, "profile" to bot.name, "source" to "gui", "omit_messages" to true)) }
             val revision = snap["revision"].dbl?.toInt()
             val gen = snap["execution_generation"].dbl?.toInt()
             if (revision == null || gen == null) throw RpcError(-1, "Couldn't read this chat's state. Refresh and try again.")
             generation = gen
+            // Identical params on a resend: the owner answers an exact retry with its stored receipt, never twice.
+            val params = mapOf("session_id" to sid, "profile" to bot.name, "request_id" to requestID, "operation" to "model",
+                "expected_revision" to revision, "expected_generation" to gen, "payload" to payload)
             try {
-                result = gw.request("session.mutate", mapOf(
-                    "session_id" to sid, "profile" to bot.name, "request_id" to requestID, "operation" to "model",
-                    "expected_revision" to revision, "expected_generation" to gen, "payload" to payload))
+                result = afterReconnect { gw.request("session.mutate", params) }
                 break
             } catch (e: RpcError) {
                 val stale = e.message.orEmpty().let { it.contains("revision_conflict") || it.contains("stale_generation") }
@@ -260,6 +261,14 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         check(res["session_id"].str == sid && res["operation"].str == "model") { "Gateway did not confirm a session model. Refresh this chat." }
         modelLabel = if (reset) machine?.bot(bot.name)?.model ?: "Default model" else model
         return null
+    }
+
+    /** Runs [send]; if the connection dropped while it waited (code -2), waits for the reconnect and sends it once more. */
+    private suspend fun afterReconnect(send: suspend () -> JsonElement): JsonElement = try { send() } catch (e: RpcError) {
+        if (e.code != -2) throw e
+        val m = machine
+        if (m == null || !m.waitUntilConnected()) throw RpcError(-2, "Lost the connection to ${m?.label ?: "Hermes"}. Try again when it's back.")
+        send()
     }
 
     private suspend fun ensureSession(): String {

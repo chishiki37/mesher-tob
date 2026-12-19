@@ -602,9 +602,23 @@ class Machine(saved: SavedMachine) {
         avatars.remove(bot.name)
     }
 
+    /** The last model list per bot, so the picker opens at once while a fresh list loads (it can take seconds). */
+    val cachedModelOptions = HashMap<String, List<ModelProvider>>()
+
     suspend fun modelOptions(bot: Bot): List<ModelProvider> =
         gateway.request("model.options", mapOf("profile" to bot.name), timeoutMs = 60_000)["providers"].arr.orEmpty()
             .mapNotNull { ModelProvider.fromJson(it) }.filter { it.models.isNotEmpty() }
+            .also { cachedModelOptions[bot.name] = it }
+
+    /** Waits up to [ms] for the live connection to be usable again after a drop. */
+    suspend fun waitUntilConnected(ms: Long = 20_000): Boolean {
+        val deadline = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < deadline) {
+            if (isConnected && gateway.state == GatewayClient.State.Ready) return true
+            delay(500)
+        }
+        return isConnected && gateway.state == GatewayClient.State.Ready
+    }
 
     suspend fun setAvatar(bot: Bot, jpeg: ByteArray?) {
         if (jpeg != null) {

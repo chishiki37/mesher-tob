@@ -599,9 +599,24 @@ final class Machine: Identifiable {
         avatars[bot.name] = nil
     }
 
+    /// The last model list per bot, so the picker opens at once while a fresh list loads (it can take seconds).
+    @ObservationIgnored private(set) var cachedModelOptions: [String: [ModelProvider]] = [:]
+
     func modelOptions(for bot: Bot) async throws -> [ModelProvider] {
         let res = try await gateway.request("model.options", ["profile": bot.name], timeout: 60)
-        return (res["providers"]?.array ?? []).compactMap(ModelProvider.init(json:)).filter { !$0.models.isEmpty }
+        let providers = (res["providers"]?.array ?? []).compactMap(ModelProvider.init(json:)).filter { !$0.models.isEmpty }
+        cachedModelOptions[bot.name] = providers
+        return providers
+    }
+
+    /// Waits up to `seconds` for the live connection to be usable again after a drop.
+    func waitUntilConnected(seconds: Double = 20) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if isConnected && gateway.state == .ready { return true }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return isConnected && gateway.state == .ready
     }
 
     func setAvatar(_ bot: Bot, jpeg: Data?) async throws {

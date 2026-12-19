@@ -88,7 +88,9 @@ fun ModelPickerScreen(bot: Bot, chat: app.hermes.android.vm.BotChat? = null) {
     var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     LaunchedEffect(bot.id) {
-        try { providers = machine?.modelOptions(bot).orEmpty() } catch (e: Exception) { error = e.message }
+        // Show the last list at once; the fresh one replaces it when it arrives.
+        machine?.cachedModelOptions?.get(bot.name)?.takeIf { it.isNotEmpty() }?.let { providers = it; loading = false }
+        try { providers = machine?.modelOptions(bot).orEmpty() } catch (e: Exception) { if (providers.isEmpty()) error = e.message }
         loading = false
     }
 
@@ -115,6 +117,9 @@ fun ModelPickerScreen(bot: Bot, chat: app.hermes.android.vm.BotChat? = null) {
             FormRow("Use bot default", onClick = { pick("", "") })
         } else Text("Changes the default model for this bot.", color = Theme.textSecondary, modifier = Modifier.padding(16.dp))
         ErrorText(error)
+        if (saving) Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spinner(16.dp); Spacer(Modifier.width(8.dp)); Text("Switching model…", color = Theme.textSecondary, fontSize = 13.sp)
+        }
         SearchBar(query, { query = it }, "Search models")
         LazyColumn {
             if (loading) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() } }
