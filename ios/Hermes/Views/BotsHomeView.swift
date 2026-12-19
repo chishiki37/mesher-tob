@@ -721,6 +721,11 @@ private struct NewBotSheet: View {
             var params: [String: Any] = ["name": slug, "share_auth": true, "mirror_credentials": true]
             if !description.isEmpty { params["description"] = description }
             if !soul.isEmpty { params["soul"] = soul }
+            // A new profile otherwise starts on Hermes's built-in default, not the machine's chosen default model.
+            if let current = try? await m.modelCatalog(), !current.currentModel.isEmpty, !current.currentProvider.isEmpty {
+                params["model"] = current.currentModel
+                params["provider"] = current.currentProvider
+            }
             let res = try await m.gateway.request("profiles.create", params, timeout: 180)
             // The bot exists now; a failed look write just leaves it on its default face.
             try? await m.saveBotMeta(res["name"]?.string ?? slug, ["shape": look.0.rawValue, "color": look.1, "custom": true])

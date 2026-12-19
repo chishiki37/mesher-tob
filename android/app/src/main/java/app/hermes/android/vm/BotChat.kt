@@ -207,12 +207,57 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
         val sid = ensureSession()
         check(sid.isNotBlank() && machine?.cacheID == cacheID)
+        if (gw.canonical) return mutateModel(gw, sid, model, provider, confirmed)
         val result = gw.request("config.set", mapOf(
             "session_id" to sid, "profile" to bot.name, "scope" to "session", "key" to "model",
             "value" to if (reset) "reset" else "$model --provider $provider --session",
             "confirm_expensive_model" to confirmed))
         if (result["confirm_required"].bool == true) return result["confirm_message"].str ?: "This model may cost more."
         check(result["scope"].str == "session" && runtimeID == sid) { "Gateway did not confirm a session model. Refresh this chat." }
+        modelLabel = if (reset) machine?.bot(bot.name)?.model ?: "Default model" else model
+        return null
+    }
+
+    /** The owner's one-time token from a `confirmation_required` model answer, for the user's confirmed resend. */
+    private var modelConfirmation: Pair<String, String>? = null
+
+    /**
+     * Canonical gateways refuse `config.set key=model` (`use_session_mutation_model`): a model pick is the
+     * revision-fenced `session.mutate` operation, as Hermes Desktop sends it. The fences come from a fresh
+     * `session.resume`; one stale-fence refusal is retried at the owner's current values.
+     */
+    private suspend fun mutateModel(gw: GatewayClient, sid: String, model: String, provider: String, confirmed: Boolean): String? {
+        val reset = model.isEmpty()
+        val target = if (reset) "reset" else "$model|$provider"
+        val payload = if (reset) mutableMapOf<String, Any?>("model" to "reset") else mutableMapOf<String, Any?>("model" to model, "provider" to provider)
+        modelConfirmation?.takeIf { confirmed && it.first == target }?.let { payload["confirm"] = it.second }
+        val requestID = java.util.UUID.randomUUID().toString()
+        var result: JsonElement? = null
+        for (attempt in 0..1) {
+            val snap = gw.request("session.resume", mapOf("session_id" to sid, "profile" to bot.name, "source" to "gui", "omit_messages" to true))
+            val revision = snap["revision"].dbl?.toInt()
+            val gen = snap["execution_generation"].dbl?.toInt()
+            if (revision == null || gen == null) throw RpcError(-1, "Couldn't read this chat's state. Refresh and try again.")
+            generation = gen
+            try {
+                result = gw.request("session.mutate", mapOf(
+                    "session_id" to sid, "profile" to bot.name, "request_id" to requestID, "operation" to "model",
+                    "expected_revision" to revision, "expected_generation" to gen, "payload" to payload))
+                break
+            } catch (e: RpcError) {
+                val stale = e.message.orEmpty().let { it.contains("revision_conflict") || it.contains("stale_generation") }
+                if (attempt > 0 || !stale) throw e
+            }
+        }
+        val res = result ?: throw RpcError(-1, "Gateway did not confirm a session model. Refresh this chat.")
+        check(machine?.cacheID == cacheID && runtimeID == sid) { "This chat changed. Try again." }
+        val token = res["confirm"].str
+        if (res["status"].str == "confirmation_required" && token != null) {
+            modelConfirmation = target to token
+            return res["confirm_message"].str ?: "This model may cost more."
+        }
+        modelConfirmation = null
+        check(res["session_id"].str == sid && res["operation"].str == "model") { "Gateway did not confirm a session model. Refresh this chat." }
         modelLabel = if (reset) machine?.bot(bot.name)?.model ?: "Default model" else model
         return null
     }

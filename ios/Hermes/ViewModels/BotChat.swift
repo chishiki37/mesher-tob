@@ -195,6 +195,9 @@ final class BotChat: Identifiable {
         }
         let sid = try await ensureSession()
         guard !sid.isEmpty, machine?.cacheID == cacheID else { throw CancellationError() }
+        if gateway.canonical {
+            return try await mutateModel(gateway, sid: sid, model: model, provider: provider, confirmed: confirmed)
+        }
         let result = try await gateway.request("config.set", [
             "session_id": sid, "profile": bot.name, "scope": "session", "key": "model",
             "value": reset ? "reset" : "\(model) --provider \(provider) --session",
@@ -204,6 +207,51 @@ final class BotChat: Identifiable {
             return result["confirm_message"]?.string ?? "This model may cost more."
         }
         guard result["scope"]?.string == "session", runtimeID == sid else {
+            throw GatewayClient.RPCError(code: -1, message: "Gateway did not confirm a session model. Refresh this chat.")
+        }
+        modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model
+        return nil
+    }
+
+    /// The owner's one-time token from a `confirmation_required` model answer, for the user's confirmed resend.
+    @ObservationIgnored private var modelConfirmation: (target: String, token: String)?
+
+    /// Canonical gateways refuse `config.set key=model` (`use_session_mutation_model`): a model pick is the
+    /// revision-fenced `session.mutate` operation, as Hermes Desktop sends it. The fences come from a fresh
+    /// `session.resume`; one stale-fence refusal is retried at the owner's current values.
+    private func mutateModel(_ gateway: GatewayClient, sid: String, model: String, provider: String,
+                             confirmed: Bool) async throws -> String? {
+        let reset = model.isEmpty
+        let target = reset ? "reset" : model + "|" + provider
+        var payload: [String: Any] = reset ? ["model": "reset"] : ["model": model, "provider": provider]
+        if confirmed, let pending = modelConfirmation, pending.target == target { payload["confirm"] = pending.token }
+        let requestID = UUID().uuidString.lowercased()
+        var result: JSONValue = .null
+        for attempt in 0..<2 {
+            let snap = try await gateway.request("session.resume", ["session_id": sid, "profile": bot.name,
+                                                                    "source": "gui", "omit_messages": true])
+            guard let revision = snap["revision"]?.double, let generation = snap["execution_generation"]?.double else {
+                throw GatewayClient.RPCError(code: -1, message: "Couldn't read this chat's state. Refresh and try again.")
+            }
+            self.generation = Int(generation)
+            do {
+                result = try await gateway.request("session.mutate", [
+                    "session_id": sid, "profile": bot.name, "request_id": requestID, "operation": "model",
+                    "expected_revision": Int(revision), "expected_generation": Int(generation), "payload": payload
+                ])
+                break
+            } catch let e as GatewayClient.RPCError where attempt == 0 &&
+                        (e.message.contains("revision_conflict") || e.message.contains("stale_generation")) {
+                continue
+            }
+        }
+        guard machine?.cacheID == cacheID, runtimeID == sid else { throw CancellationError() }
+        if result["status"]?.string == "confirmation_required", let token = result["confirm"]?.string {
+            modelConfirmation = (target, token)
+            return result["confirm_message"]?.string ?? "This model may cost more."
+        }
+        modelConfirmation = nil
+        guard result["session_id"]?.string == sid, result["operation"]?.string == "model" else {
             throw GatewayClient.RPCError(code: -1, message: "Gateway did not confirm a session model. Refresh this chat.")
         }
         modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model

@@ -505,6 +505,22 @@ class MobileChecks(unittest.TestCase):
         kt = (android / "ui/MediaViews.kt").read_text()
         self.assertIn("openFile(path, source.data(path), share = true)", kt.split("Icons.Default.Download", 1)[1][:500])
 
+    def test_model_picks_use_session_mutate_on_canonical_gateways(self):
+        for path in (ios / "ViewModels/BotChat.swift", android / "vm/BotChat.kt"):
+            code = path.read_text()
+            body = code.split("func mutateModel(" if path.suffix == ".swift" else "fun mutateModel(", 1)[1][:2600]
+            for token in ('"session.mutate"', '"expected_revision"', '"expected_generation"', '"request_id"', '"confirmation_required"'):
+                self.assertIn(token, body)
+            switch = code.split("func switchModel(" if path.suffix == ".swift" else "fun switchModel(", 1)[1]
+            self.assertLess(switch.index("mutateModel("), switch.index('"config.set"'))
+
+    def test_new_bots_get_machine_default_model(self):
+        for path in (ios / "Views/BotsHomeView.swift", android / "ui/BotsHome.kt"):
+            code = path.read_text()
+            create = code.split('"profiles.create"', 1)[0][-900:]
+            self.assertIn("modelCatalog()", create)
+            self.assertIn('params["provider"]', create)
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

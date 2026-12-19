@@ -71,6 +71,7 @@ import app.hermes.android.model.Room
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.Machine
 import app.hermes.android.vm.MachineStatus
+import app.hermes.android.vm.modelCatalog
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -353,6 +354,14 @@ fun NewBotScreen() {
                     val params = HashMap<String, Any?>(mapOf("name" to slug, "share_auth" to true, "mirror_credentials" to true))
                     if (description.isNotEmpty()) params["description"] = description
                     if (soul.isNotEmpty()) params["soul"] = soul
+                    // A new profile otherwise starts on Hermes's built-in default, not the machine's chosen default model.
+                    try {
+                        val current = m.modelCatalog()
+                        if (current.currentModel.isNotEmpty() && current.currentProvider.isNotEmpty()) {
+                            params["model"] = current.currentModel
+                            params["provider"] = current.currentProvider
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
                     val res = m.gateway.request("profiles.create", params, timeoutMs = 180_000)
                     val created = res["name"].str ?: res["profile"]["name"].str ?: slug
                     // The bot exists now; a failed look write just leaves it on its default face.
