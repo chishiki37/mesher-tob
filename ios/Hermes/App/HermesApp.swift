@@ -166,7 +166,7 @@ struct RootView: View {
                 if drawer {
                     WorkspaceMenu(active:tab, current:hub, choose:choose)
                         .transition(.move(edge:.leading)).zIndex(2)
-                } else if hub == nil && (tab == .bots ? botsPath.isEmpty : tab == .chats ? chatsPath.isEmpty : tasksPath.isEmpty) {
+                } else if hub == nil && onTabRoot {
                     Color.clear.frame(width:16).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance:20).onEnded { value in
                             if value.translation.width > 45 && abs(value.translation.height) < value.translation.width { menu() }
@@ -174,7 +174,7 @@ struct RootView: View {
                 }
             }
             .dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer &&
-                (tab == .bots ? botsPath.isEmpty : tab == .chats ? chatsPath.isEmpty : tasksPath.isEmpty))
+                onTabRoot)
             .sheet(isPresented:$adding) { AddMachineSheet() }
             .sheet(item:$device) { m in
                 NavigationStack {
@@ -274,6 +274,16 @@ struct RootView: View {
             .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in tasksPath.append(route) })
+    }
+
+    /// No chat is open on the current tab. A separate property: inline, this ternary made the body
+    /// too slow for Xcode 16's type checker (CI: "unable to type-check this expression in reasonable time").
+    private var onTabRoot: Bool {
+        switch tab {
+        case .bots: return botsPath.isEmpty
+        case .chats: return chatsPath.isEmpty
+        case .tasks: return tasksPath.isEmpty
+        }
     }
 
     private func selectHomeTab(_ selected: Tab) {
