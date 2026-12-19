@@ -492,6 +492,19 @@ class MobileChecks(unittest.TestCase):
         self.assertIn("trimmingCharacters", code.split("func matchesGenerationPrompt(", 1)[1][:300])
         self.assertIn("request.prompt.trimmingCharacters", (ios / "ViewModels/BotChat.swift").read_text())
 
+    def test_attention_approvals_fetch_missing_generation(self):
+        for path in (ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"):
+            code = path.read_text()
+            body = code.split("func respond(" if path.suffix == ".swift" else "fun respond(", 1)[1][:1400]
+            self.assertLess(body.index("currentGeneration(item)"), body.index("Reopen this chat to load the current request"))
+            self.assertIn('"omit_messages"', code.split("currentGeneration(_ item" if path.suffix == ".swift" else "currentGeneration(item: AttentionItem)", 1)[1][:500])
+
+    def test_file_cards_can_always_download(self):
+        ios_card = (ios / "Views/MediaViews.swift").read_text().split("private struct FileCard", 1)[1].split("private var icon", 1)[0]
+        self.assertIn('Button { Task { await open() } }', ios_card)
+        kt = (android / "ui/MediaViews.kt").read_text()
+        self.assertIn("openFile(path, source.data(path), share = true)", kt.split("Icons.Default.Download", 1)[1][:500])
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

@@ -898,6 +898,16 @@ class Machine(saved: SavedMachine) {
         } finally { checkingApprovals = false }
     }
 
+    /**
+     * Some gateways list pending approvals without the run they belong to. A chat learns it from `session.resume`;
+     * the Needs-attention list asks the same way, so the decision can still be routed to that exact run.
+     */
+    private suspend fun currentGeneration(item: AttentionItem): Int? = try {
+        val params = mutableMapOf<String, Any?>("session_id" to item.sid, "source" to "gui", "omit_messages" to true)
+        item.profile?.let { params["profile"] = it }
+        gateway.request("session.resume", params, timeoutMs = 10_000)["execution_generation"].dbl?.toInt()
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+
     suspend fun respond(item: AttentionItem, choice: String? = null, answers: Map<String, String>? = null) {
         if (!isConnected || item !in attention || item.deadline <= System.currentTimeMillis() || item.id in sending) return
         sending = sending + item.id
@@ -905,7 +915,12 @@ class Machine(saved: SavedMachine) {
         attentionError = null
         val epoch = sessionEpoch
         try {
-            if (gateway.canonical && item.rpc == null && item.generation == null) {
+            var generation = item.generation
+            if (gateway.canonical && item.rpc == null && generation == null) {
+                generation = currentGeneration(item)
+                if (epoch != sessionEpoch) return
+            }
+            if (gateway.canonical && item.rpc == null && generation == null) {
                 attentionError = "Reopen this chat to load the current request. No decision was sent."
                 return
             }
@@ -923,7 +938,7 @@ class Machine(saved: SavedMachine) {
                 val params = mutableMapOf<String, Any?>("session_id" to item.sid, "prompt_id" to item.pid)
                 if (!gateway.canonical) params["request_id"] = item.pid
                 item.profile?.let { params["profile"] = it }
-                item.generation?.let { params["execution_generation"] = it }
+                generation?.let { params["execution_generation"] = it }
                 if (choice != null) params["choice"] = choice else params["answer"] = answers?.values?.firstOrNull().orEmpty()
                 val result = gateway.request(if (choice == null) "clarify.respond" else "approval.respond", params)
                 if (epoch != sessionEpoch) return

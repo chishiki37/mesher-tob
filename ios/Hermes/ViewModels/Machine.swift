@@ -815,7 +815,7 @@ struct AttentionItem: Identifiable {
     let profile: String?
     let pid: String
     let rpc: JSONValue?
-    let generation: Int?
+    var generation: Int?
     let deadline: Date
     let approval: PendingApproval?
     let question: PendingClarify?
@@ -893,6 +893,16 @@ extension Machine {
         }
     }
 
+    /// Some gateways list pending approvals without the run they belong to. A chat learns it from `session.resume`;
+    /// the Needs-attention list asks the same way, so the decision can still be routed to that exact run.
+    private func currentGeneration(_ item: AttentionItem) async -> Int? {
+        var params: [String: Any] = ["session_id": item.sid, "source": "gui", "omit_messages": true]
+        if let profile = item.profile { params["profile"] = profile }
+        guard let snap = try? await gateway.request("session.resume", params, timeout: 10),
+              let g = snap["execution_generation"]?.double else { return nil }
+        return Int(g)
+    }
+
     func respond(_ item: AttentionItem, choice: String? = nil, answers: [String: String]? = nil) async {
         guard isConnected, attention.contains(where: { $0.id == item.id }), item.deadline > Date(),
               sending.insert(item.id).inserted else { return }
@@ -900,6 +910,11 @@ extension Machine {
         let epoch = sessionEpoch
         attentionErrorID = item.id
         attentionError = nil
+        var item = item
+        if gateway.canonical && item.rpc == nil && item.generation == nil {
+            item.generation = await currentGeneration(item)
+            guard epoch == sessionEpoch else { return }
+        }
         if gateway.canonical && item.rpc == nil && item.generation == nil {
             attentionError = "Reopen this chat to load the current request. No decision was sent."
             return

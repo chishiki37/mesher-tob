@@ -127,25 +127,34 @@ private struct FileCard: View {
     @State private var showArtifact = false
 
     var body: some View {
-        Button {
-            // Markdown and HTML open in the app's own viewer (HTML sandboxed); anything else goes to the share sheet.
-            if ArtifactKind(path: path) != nil { showArtifact = true } else { Task { await open() } }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(MediaRefs.name(path)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                    Text(error ?? "On the machine · tap to open").font(.caption)
-                        .foregroundStyle(error == nil ? Theme.textTertiary : Theme.danger).lineLimit(2)
+        HStack(spacing: 12) {
+            Button {
+                // Markdown and HTML open in the app's own viewer (HTML sandboxed); anything else goes to the share sheet.
+                if ArtifactKind(path: path) != nil { showArtifact = true } else { Task { await open() } }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(MediaRefs.name(path)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        Text(error ?? "On the machine · tap to open").font(.caption)
+                            .foregroundStyle(error == nil ? Theme.textTertiary : Theme.danger).lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // Always downloads the file and offers Save to Files / share, including Markdown and HTML.
+            Button { Task { await open() } } label: {
                 if busy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.textSecondary) }
             }
-            .padding(12)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
+            .buttonStyle(.plain)
+            .frame(minWidth: 32, minHeight: 32)
+            .accessibilityLabel("Download \(MediaRefs.name(path))")
         }
-        .buttonStyle(.plain)
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
         .disabled(busy)
         .sheet(item: $previewURL) { url in ShareSheet(items: [url]) }
         .fullScreenCover(isPresented: $showArtifact) { ArtifactStandaloneView(path: path, source: source) }

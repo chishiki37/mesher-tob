@@ -182,7 +182,15 @@ private fun FileCard(path: String, source: MediaSource) {
             Text(error ?: "On the machine · tap to open", color = if (error == null) Theme.textTertiary else Theme.danger,
                 fontSize = 12.sp, maxLines = 2)
         }
-        if (busy) Spinner(18.dp) else Icon(Icons.Default.Download, null, tint = Theme.textSecondary, modifier = Modifier.size(20.dp))
+        // Always downloads the file and offers the share sheet (save, send), including Markdown and HTML.
+        if (busy) Spinner(18.dp) else Icon(Icons.Default.Download, "Download " + MediaRefs.name(path), tint = Theme.textSecondary,
+            modifier = Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable {
+                scope.launch {
+                    busy = true; error = null
+                    try { openFile(path, source.data(path), share = true) } catch (e: Exception) { error = e.message }
+                    busy = false
+                }
+            }.padding(6.dp))
     }
 }
 
