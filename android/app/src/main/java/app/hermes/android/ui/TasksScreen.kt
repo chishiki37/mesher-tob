@@ -175,10 +175,8 @@ fun TasksScreen(openMenu: () -> Unit) {
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button({
-                                if (idea.questions.isEmpty()) runStarterIdea(idea, emptyMap())
-                                else Nav.push("idea-" + idea.id) { StarterIdeaScreen(idea) }
-                            }, enabled = !idea.needsBot || ideaBot() != null) { Text(idea.actionLabel) }
+                            Button({ Nav.push("idea-" + idea.id) { StarterIdeaScreen(idea) } },
+                                enabled = AppStore.machines.any { it.isSignedIn }) { Text(idea.actionLabel) }
                             Spacer(Modifier.weight(1f))
                             OutlinedButton({ hiddenIdeas = hiddenIdeas + idea.id; saveHiddenIdeas(hiddenIdeas) }) { Text("Hide") }
                         }
@@ -209,6 +207,8 @@ data class StarterIdea(
     data class Question(val id: String, val label: String, val placeholder: String = "", val options: List<String> = emptyList())
 
     val needsBot get() = action != "spaces" && action != "new-bot"
+    /** Make a new Bot asks for a machine; every other idea asks which bot does it. */
+    val picksMachine get() = action == "new-bot"
 
     fun draft(answers: Map<String, String>): String =
         (listOf(action) + questions.mapNotNull { q -> answers[q.id]?.trim()?.takeIf { it.isNotEmpty() }?.let { "- ${q.label} $it" } })
@@ -246,12 +246,13 @@ private fun saveHiddenIdeas(ids: Set<String>) { ideaPrefs.edit().putStringSet("h
 /** The bot that answers an idea's chat: the default bot of the first signed-in machine. */
 private fun ideaBot(): Bot? = AppStore.machines.firstOrNull { it.isSignedIn }?.pulseDefault
 
-private fun runStarterIdea(idea: StarterIdea, answers: Map<String, String>) {
+private fun runStarterIdea(idea: StarterIdea, answers: Map<String, String>, botID: String?, machineID: String?) {
+    val chosen = botID?.let { id -> AppStore.machines.filter { it.isSignedIn }.flatMap { it.bots }.firstOrNull { it.id == id } } ?: ideaBot()
     when (idea.action) {
-        "spaces" -> showHub("Spaces")
-        "new-bot" -> Nav.push("new-bot") { NewBotScreen(answers["role"].orEmpty()) }
+        "spaces" -> showHub("Spaces", chosen?.id)
+        "new-bot" -> Nav.push("new-bot") { NewBotScreen(answers["role"].orEmpty(), machineID) }
         else -> {
-            val bot = ideaBot() ?: return
+            val bot = chosen ?: return
             AppStore.closeChats()
             Nav.openRoute(ChatRoute.Side(bot, null, "New chat"))
             AppStore.chat?.takeIf { it.bot.id == bot.id }?.draft = idea.draft(answers)
@@ -264,9 +265,22 @@ private fun runStarterIdea(idea: StarterIdea, answers: Map<String, String>) {
 @Composable
 private fun StarterIdeaScreen(idea: StarterIdea) {
     val answers = remember { mutableStateMapOf<String, String>().apply { idea.questions.filter { it.options.isNotEmpty() }.forEach { put(it.id, it.options[0]) } } }
+    val machines = AppStore.machines.filter { it.isSignedIn }
+    var botID by remember { mutableStateOf(ideaBot()?.id ?: machines.flatMap { it.bots }.firstOrNull()?.id) }
+    var machineID by remember { mutableStateOf((machines.firstOrNull { it.isConnected } ?: machines.firstOrNull())?.id) }
     OverlayScreen(idea.icon + " " + idea.title) {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(idea.detail, color = Theme.textSecondary)
+            Text("Who does it", color = Theme.textPrimary, style = MaterialTheme.typography.titleSmall)
+            if (idea.picksMachine) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (m in machines) FilterChip(machineID == m.id, { machineID = m.id }, { Text(m.label) })
+            } else for (m in machines) {
+                if (machines.size > 1) Text(m.label, color = Theme.textTertiary, style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (b in m.bots) FilterChip(botID == b.id, { botID = b.id }, { Text(b.displayName) },
+                        leadingIcon = { BotAvatar(b, 18.dp) })
+                }
+            }
             for (q in idea.questions) {
                 Text(q.label, color = Theme.textPrimary, style = MaterialTheme.typography.titleSmall)
                 if (q.options.isEmpty()) Field(answers[q.id].orEmpty(), { answers[q.id] = it }, q.placeholder, singleLine = false, minLines = 2)
@@ -274,7 +288,8 @@ private fun StarterIdeaScreen(idea: StarterIdea) {
                     for (o in q.options) FilterChip(answers[q.id] == o, { answers[q.id] = o }, { Text(o) })
                 }
             }
-            Button({ Nav.pop(); runStarterIdea(idea, answers.toMap()) }, Modifier.fillMaxWidth()) { Text(idea.actionLabel) }
+            Button({ Nav.pop(); runStarterIdea(idea, answers.toMap(), botID, machineID) }, Modifier.fillMaxWidth(),
+                enabled = if (idea.picksMachine) machineID != null else botID != null) { Text(idea.actionLabel) }
             if (idea.needsBot) Text("Opens a chat with a draft you can edit. Nothing is sent until you send it.",
                 color = Theme.textTertiary, style = MaterialTheme.typography.bodySmall)
         }

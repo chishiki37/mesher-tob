@@ -23,8 +23,8 @@ struct TasksView: View {
     @State private var entries: [TaskEntry] = []
     @AppStorage("hiddenStarterIdeas") private var hiddenIdeasRaw = ""
     @State private var activeIdea: StarterIdea?
-    @State private var pendingIdea: (idea: StarterIdea, answers: [String: String])?
-    @State private var newBotDescription: String?
+    @State private var pendingIdea: (idea: StarterIdea, choice: StarterIdea.Choice)?
+    @State private var newBot: (description: String, machineID: UUID?)?
     @State private var query = ""
     @State private var loading = false
     @State private var failures = 0
@@ -132,9 +132,7 @@ struct TasksView: View {
                         }
                     }
                     HStack {
-                        Button(idea.actionLabel) {
-                            if idea.questions.isEmpty { run(idea, answers: [:]) } else { activeIdea = idea }
-                        }
+                        Button(idea.actionLabel) { activeIdea = idea }
                         .buttonStyle(.borderedProminent)
                         .disabled(idea.needsBot && ideaBot == nil)
                         Spacer()
@@ -153,22 +151,23 @@ struct TasksView: View {
         Color.clear.frame(height: 0)
             .sheet(item: $activeIdea, onDismiss: {
                 // A follow-on screen opens only after the questions sheet has gone.
-                if let pending = pendingIdea { pendingIdea = nil; run(pending.idea, answers: pending.answers) }
+                if let pending = pendingIdea { pendingIdea = nil; run(pending.idea, pending.choice) }
             }) { idea in
-                StarterIdeaSheet(idea: idea) { answers in pendingIdea = (idea, answers); activeIdea = nil }
+                StarterIdeaSheet(idea: idea, defaultBotID: ideaBot?.id) { choice in pendingIdea = (idea, choice); activeIdea = nil }
             }
-            .sheet(isPresented: Binding(get: { newBotDescription != nil }, set: { if !$0 { newBotDescription = nil } })) {
-                NewBotSheet(initialDescription: newBotDescription ?? "")
+            .sheet(isPresented: Binding(get: { newBot != nil }, set: { if !$0 { newBot = nil } })) {
+                NewBotSheet(initialDescription: newBot?.description ?? "", initialMachineID: newBot?.machineID)
             }
     }
 
-    private func run(_ idea: StarterIdea, answers: [String: String]) {
+    private func run(_ idea: StarterIdea, _ choice: StarterIdea.Choice) {
+        let bot = choice.botID.flatMap { id in store.machines.filter(\.isSignedIn).flatMap(\.bots).first { $0.id == id } } ?? ideaBot
         switch idea.action {
-        case .spaces: openSpace(HubRequest(.spaces))
-        case .newBot: newBotDescription = answers["role"] ?? ""
+        case .spaces: openSpace(HubRequest(.spaces, bot: bot))
+        case .newBot: newBot = (choice.answers["role"] ?? "", choice.machineID)
         case .chat:
-            guard let bot = ideaBot else { error = "Connect a machine to try this idea."; return }
-            open(bot, idea.draft(answers))
+            guard let bot else { error = "Connect a machine to try this idea."; return }
+            open(bot, idea.draft(choice.answers))
         }
     }
 
@@ -247,6 +246,15 @@ struct StarterIdea: Identifiable, Hashable {
     let action: Action
 
     var needsBot: Bool { if case .chat = action { return true } else { return false } }
+    /// Make a new Bot asks for a machine; every other idea asks which bot does it.
+    var picksMachine: Bool { action == .newBot }
+
+    /// What the idea's sheet hands back: the answers and who does it.
+    struct Choice {
+        var answers: [String: String]
+        var botID: String?
+        var machineID: UUID?
+    }
 
     func draft(_ answers: [String: String]) -> String {
         guard case .chat(let prompt) = action else { return "" }
@@ -286,15 +294,41 @@ struct StarterIdea: Identifiable, Hashable {
 
 /// An idea's questions, then its action.
 private struct StarterIdeaSheet: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let idea: StarterIdea
-    let go: ([String: String]) -> Void
+    let defaultBotID: String?
+    let go: (StarterIdea.Choice) -> Void
     @State private var answers: [String: String] = [:]
+    @State private var botID: String?
+    @State private var machineID: UUID?
+
+    private var machines: [Machine] { store.machines.filter(\.isSignedIn) }
+    private var bots: [Bot] { machines.flatMap(\.bots) }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section { Text(idea.detail).foregroundStyle(.secondary) }
+                Section("Who does it") {
+                    if idea.picksMachine {
+                        Picker("Machine", selection: $machineID) {
+                            ForEach(machines) { m in Text(m.label).tag(Optional(m.id)) }
+                        }
+                    } else {
+                        Picker("Bot", selection: $botID) {
+                            ForEach(machines) { m in
+                                Section(m.label) {
+                                    ForEach(m.bots) { b in Text(b.displayName).tag(Optional(b.id)) }
+                                }
+                            }
+                        }
+                        .pickerStyle(.navigationLink)
+                        if machines.count > 1, let b = bots.first(where: { $0.id == botID }), let m = store.machine(b.machineID) {
+                            LabeledContent("Machine", value: m.label)
+                        }
+                    }
+                }
                 ForEach(idea.questions) { q in
                     Section(q.label) {
                         if q.options.isEmpty {
@@ -312,9 +346,10 @@ private struct StarterIdeaSheet: View {
                     Button(idea.actionLabel) {
                         var filled = answers
                         for q in idea.questions where !q.options.isEmpty && filled[q.id] == nil { filled[q.id] = q.options[0] }
-                        go(filled)
+                        go(StarterIdea.Choice(answers: filled, botID: botID, machineID: machineID))
                     }
                     .fontWeight(.semibold)
+                    .disabled(idea.picksMachine ? machineID == nil : botID == nil)
                 } footer: {
                     if idea.needsBot { Text("Opens a chat with a draft you can edit. Nothing is sent until you send it.") }
                 }
@@ -322,6 +357,10 @@ private struct StarterIdeaSheet: View {
             .navigationTitle("\(idea.icon) \(idea.title)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
+            .onAppear {
+                if botID == nil { botID = defaultBotID ?? bots.first?.id }
+                if machineID == nil { machineID = machines.first(where: \.isConnected)?.id ?? machines.first?.id }
+            }
         }
         .presentationDetents([.large])
     }

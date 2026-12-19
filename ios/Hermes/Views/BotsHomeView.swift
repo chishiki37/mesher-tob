@@ -705,6 +705,8 @@ struct NewBotSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Pre-fills "What is this bot for?" (from the Tasks tab's Make a new Bot idea).
     var initialDescription = ""
+    /// Pre-selects the machine (from the same idea's "Who does it").
+    var initialMachineID: UUID? = nil
     @State private var name = ""
     @State private var description = ""
     @State private var soul = ""
@@ -778,7 +780,7 @@ struct NewBotSheet: View {
         .tint(Theme.textPrimary)
         .presentationBackground(Theme.background)
         .onAppear {
-            machineID = machineID ?? store.machines.first(where: \.isConnected)?.id
+            machineID = machineID ?? initialMachineID ?? store.machines.first(where: \.isConnected)?.id
             if description.isEmpty { description = initialDescription }
         }
         .task(id: machineID) {

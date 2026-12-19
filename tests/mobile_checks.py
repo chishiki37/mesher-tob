@@ -544,6 +544,8 @@ class MobileChecks(unittest.TestCase):
                 self.assertIn(title, code)
             self.assertIn("Nothing is sent until you send it", code)
             self.assertIn("hiddenStarterIdeas", code)
+            self.assertIn("Who does it", code)
+            self.assertIn("picksMachine", code)
             self.assertNotIn("prompt.submit", code)
         for path in (ios / "Views/BotChatView.swift", android / "ui/BotChatScreen.kt"):
             self.assertIn('"Thinking…"', path.read_text())
