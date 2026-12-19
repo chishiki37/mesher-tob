@@ -140,6 +140,19 @@ object ArtifactLogic {
             .joinToString("\n") { it.replace(Regex("^#+\\s*"), "").take(120) }
     }
 
+    /**
+     * Whether the phone may ask the gateway to preview this machine path. Paths come from agent output, which a
+     * prompt-injected model can steer, and older gateways skipped their own sensitive-file check on the preview
+     * endpoints, so the phone refuses `..` segments and credential files itself as a second line of defence.
+     */
+    fun isPreviewable(path: String): Boolean {
+        val parts = path.split('/').filter { it.isNotEmpty() }
+        val last = parts.lastOrNull() ?: return false
+        if (".." in parts || ".ssh" in parts || ".gnupg" in parts) return false
+        val name = last.lowercase()
+        return name != ".env" && !name.startsWith(".env.") && name != "auth.json"
+    }
+
     /** The path on the machine: tool paths may be relative to the chat's working folder. */
     fun resolve(path: String, cwd: String?): String {
         if (path.startsWith("/") || path.startsWith("~")) return path

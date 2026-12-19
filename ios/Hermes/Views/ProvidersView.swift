@@ -305,7 +305,7 @@ struct ProviderDetailView: View {
                 LabeledContent("Status", value: entry.connected ? "Connected" : "Not connected")
                 if !entry.detail.isEmpty { LabeledContent("Using", value: entry.detail) }
                 if let d = entry.docsURL, let u = URL(string: d) {
-                    Button("Get a key or learn more") { openURL(u) }
+                    Button("Get a key or learn more") { openURL.secureWeb(u) }
                 }
             }
 
@@ -525,7 +525,7 @@ struct ApiKeySheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if !variable.description.isEmpty { Text(variable.description) }
                         if let u = variable.url.flatMap(URL.init(string:)) {
-                            Button("Get a \(variable.providerLabel) key") { openURL(u) }.font(.footnote)
+                            Button("Get a \(variable.providerLabel) key") { openURL.secureWeb(u) }.font(.footnote)
                         }
                         Text("Hermes checks the key with \(variable.providerLabel) before saving it on \(machine.label).")
                     }
@@ -599,7 +599,7 @@ struct OAuthSignInSheet: View {
                     case .deviceCode(_, let userCode, let verifyURL, _):
                         Section {
                             Text("1. Open the sign-in page").font(.subheadline)
-                            Button { openURL(verifyURL) } label: { Label(verifyURL.host() ?? "Open", systemImage: "safari") }
+                            Button { if !openURL.secureWeb(verifyURL) { error = BrowserLogic.refusedMessage(verifyURL) } } label: { Label(verifyURL.host() ?? "Open", systemImage: "safari") }
                             Text("2. Enter this code").font(.subheadline)
                             HStack {
                                 Text(userCode).font(.system(.title2, design: .monospaced).weight(.bold)).textSelection(.enabled)
@@ -609,7 +609,7 @@ struct OAuthSignInSheet: View {
                         } footer: { Text(status) }
                     case .browser(_, let authURL):
                         Section {
-                            Button { openURL(authURL) } label: { Label("Open \(provider.name) sign-in", systemImage: "safari") }
+                            Button { if !openURL.secureWeb(authURL) { error = BrowserLogic.refusedMessage(authURL) } } label: { Label("Open \(authURL.host() ?? provider.name + " sign-in")", systemImage: "safari") }
                             TextField("Paste the code shown after signing in", text: $code)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                             Button("Finish sign-in") { Task { await submit() } }.disabled(code.isEmpty)
@@ -647,8 +647,8 @@ struct OAuthSignInSheet: View {
             let s = try await machine.startOAuth(provider.id)
             start = s
             switch s {
-            case .deviceCode(let sid, _, let u, _): session = sid; status = "Waiting for you to approve…"; openURL(u)
-            case .browser(let sid, let u): session = sid; status = ""; openURL(u)
+            case .deviceCode(let sid, _, _, _): session = sid; status = "Waiting for you to approve…"
+            case .browser(let sid, _): session = sid; status = ""
             }
             await poll()
         } catch { self.error = error.localizedDescription }

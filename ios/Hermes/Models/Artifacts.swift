@@ -151,6 +151,17 @@ enum ArtifactLogic {
             .joined(separator: "\n")
     }
 
+    /// Whether the phone may ask the gateway to preview this machine path. Paths come from agent output, which a
+    /// prompt-injected model can steer, and older gateways skipped their own sensitive-file check on the preview
+    /// endpoints, so the phone refuses `..` segments and credential files itself as a second line of defence.
+    static func isPreviewable(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let last = parts.last, !parts.contains("..") else { return false }
+        if parts.contains(".ssh") || parts.contains(".gnupg") { return false }
+        let name = last.lowercased()
+        return name != ".env" && !name.hasPrefix(".env.") && name != "auth.json"
+    }
+
     /// The path on the machine: tool paths may be relative to the chat's working folder.
     static func resolve(_ path: String, cwd: String?) -> String {
         if path.hasPrefix("/") || path.hasPrefix("~") { return path }

@@ -87,14 +87,14 @@ final class AppStore {
     }
 
     /// Adds a machine and signs in to it (browser sheet, or a pasted access token).
-    func addMachine(url: URL, label: String, token: String? = nil) async throws {
+    func addMachine(url: URL, label: String, token: String? = nil, allowHTTP: Bool = false) async throws {
         if let existing = machines.first(where: { $0.url == url }) {
-            if let token { try await existing.useAccessToken(token) } else { try await existing.signIn() }
+            if let token { try await existing.useAccessToken(token, allowHTTP: allowHTTP) } else { try await existing.signIn(allowHTTP: allowHTTP) }
             return
         }
         let m = Machine(saved: SavedMachine(id: UUID(), label: label.isEmpty ? ServerSettings.defaultLabel(for: url) : label, url: url))
         wire(m)
-        if let token { try await m.useAccessToken(token) } else { try await m.signIn() }
+        if let token { try await m.useAccessToken(token, allowHTTP: allowHTTP) } else { try await m.signIn(allowHTTP: allowHTTP) }
         machines.append(m)
         persist()
     }

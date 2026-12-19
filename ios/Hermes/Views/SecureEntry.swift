@@ -224,6 +224,7 @@ private extension SecureRequest {
 struct PaymentConfirmCard: View {
     let approval: PendingApproval
     let onChoice: (String) -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var authFailed = false
 
     var body: some View {
@@ -264,6 +265,14 @@ struct PaymentConfirmCard: View {
         .padding(16)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Theme.strokeStrong))
+        // Card label and shop stay out of screenshots, recordings and the app switcher, like Secure Entry.
+        .privacySensitive()
+        .overlay {
+            if scenePhase != .active {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.surface)
+                    .overlay(Image(systemName: "lock.fill").foregroundStyle(Theme.textTertiary))
+            }
+        }
     }
 
     private func row(_ k: String, _ v: String) -> some View {

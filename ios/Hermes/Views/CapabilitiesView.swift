@@ -329,7 +329,7 @@ struct CapabilitiesSheet: View {
 
     private func appRow(_ app: ConnectorApp, bot: Bot, machine: Machine) -> some View {
         HStack(spacing: 12) {
-            AsyncImage(url: app.logoURL) { img in img.resizable().scaledToFit() } placeholder: {
+            AsyncImage(url: BrowserLogic.isSecureWeb(app.logoURL) ? app.logoURL : nil) { img in img.resizable().scaledToFit() } placeholder: {
                 Text(String(app.name.prefix(1))).font(.headline).foregroundStyle(Theme.textSecondary)
             }
             .frame(width: 30, height: 30)
@@ -472,8 +472,8 @@ struct CapabilitiesSheet: View {
                 }
                 if let url = op.connectURL, !opened {
                     opened = true
-                    connecting[app.slug] = "Finish signing in to \(app.name) in the browser…"
-                    openURL(url)
+                    guard openURL.secureWeb(url) else { error = BrowserLogic.refusedMessage(url); return }
+                    connecting[app.slug] = "Finish signing in to \(app.name) at \(url.host() ?? "the browser")…"
                 }
                 if op.settled { break }
                 try await Task.sleep(for: .seconds(2))
@@ -636,8 +636,8 @@ struct NousSignInSheet: View {
             }
             .buttonStyle(.plain)
             if let url = s.url {
-                Button { openURL(url) } label: {
-                    Label("Open Nous sign-in", systemImage: "safari").font(.headline)
+                Button { if !openURL.secureWeb(url) { phase = .failed(BrowserLogic.refusedMessage(url)) } } label: {
+                    Label("Open \(url.host() ?? "Nous sign-in")", systemImage: "safari").font(.headline)
                         .foregroundStyle(Theme.background)
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                         .background(Theme.textPrimary, in: Capsule())
@@ -660,7 +660,6 @@ struct NousSignInSheet: View {
             let s = try await machine.startNousSignIn()
             start = s
             phase = .waiting
-            if let url = s.url { openURL(url) }
             await wait(s)
         } catch {
             phase = .failed("Couldn't start the sign-in: \(error.localizedDescription)")

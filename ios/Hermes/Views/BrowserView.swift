@@ -59,6 +59,18 @@ enum BrowserLogic {
         return s == "http" || s == "https"
     }
 
+    /// An https address with a host and no embedded user:password. Sign-in pages, provider docs and connector
+    /// logos that the gateway hands back must pass this before the phone opens or fetches them, so a compromised
+    /// or manipulated gateway cannot launch other apps through custom URL schemes.
+    static func isSecureWeb(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.scheme?.lowercased() == "https" && !(url.host() ?? "").isEmpty && url.user() == nil && url.password() == nil
+    }
+
+    static func refusedMessage(_ url: URL) -> String {
+        "Hermes sent an address that isn't a secure web page (\(url.absoluteString.prefix(60))), so it wasn't opened."
+    }
+
     /// A typed address or a search: "example.com" → https://example.com, anything else → a web search.
     static func url(for input: String) -> URL? {
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -284,5 +296,15 @@ final class BrowserNavigator: NSObject, WKNavigationDelegate, WKUIDelegate {
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
         return nil
+    }
+}
+
+extension OpenURLAction {
+    /// Opens a gateway-supplied web page only when `BrowserLogic.isSecureWeb` holds; returns false, opening nothing, otherwise.
+    @MainActor @discardableResult
+    func secureWeb(_ url: URL) -> Bool {
+        guard BrowserLogic.isSecureWeb(url) else { return false }
+        callAsFunction(url)
+        return true
     }
 }

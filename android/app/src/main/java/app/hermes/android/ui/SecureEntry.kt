@@ -167,6 +167,8 @@ fun SecureEntryScreen(request: SecureRequest, bot: Bot, machine: Machine?, onAns
 /** Hermes asking before it fills a saved card into a checkout page. Allowing needs fingerprint / face / PIN. */
 @Composable
 fun PaymentConfirmCard(approval: PendingApproval, onChoice: (String) -> Unit) {
+    // Card label and shop stay out of screenshots, recordings and the recent-apps preview, like Secure Entry.
+    SecureWindow()
     val scope = rememberCoroutineScope()
     var authFailed by remember { mutableStateOf(false) }
     val (card, site) = approval.paymentParts

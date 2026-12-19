@@ -83,12 +83,19 @@ object AppLock {
     }
 }
 
+/** How many SecureWindow() calls are on screen; the flag clears only when the last one leaves. */
+private var secureWindowUsers = 0
+
 /** Keeps the screen out of screenshots, screen recordings and the recent-apps preview while shown. */
 @Composable
 fun SecureWindow() {
     DisposableEffect(Unit) {
         val window = (AppContext.activity as? Activity)?.window
+        secureWindowUsers++
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { if (!AppLock.enabled) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        onDispose {
+            secureWindowUsers = (secureWindowUsers - 1).coerceAtLeast(0)
+            if (secureWindowUsers == 0 && !AppLock.enabled) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 }

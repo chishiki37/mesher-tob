@@ -41,6 +41,10 @@ struct SettingsView: View {
                                 }
                                 Spacer()
                                 Text("\(m.bots.count) bots").font(.caption).foregroundStyle(Theme.textTertiary)
+                                if m.isUnencrypted {
+                                    Image(systemName: "lock.open").foregroundStyle(Theme.danger)
+                                        .accessibilityLabel("Unencrypted connection")
+                                }
                                 MachineStatusDot(status: m.shownStatus)
                             }
                         }
@@ -207,7 +211,8 @@ struct AddMachineSheet: View {
         defer { busy = false }
         do {
             try await store.addMachine(url: url, label: label.trimmingCharacters(in: .whitespaces),
-                                       token: useToken ? token.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+                                       token: useToken ? token.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                       allowHTTP: allowHTTP)
             Haptics.success()
             dismiss()
         } catch SignInError.cancelled {
@@ -235,6 +240,10 @@ struct MachineDetailView: View {
             Section {
                 TextField("Name", text: $label).onSubmit { store.rename(machine, to: label) }
                 LabeledContent("Address", value: machine.url.absoluteString)
+                if machine.isUnencrypted {
+                    Label("Unencrypted connection. Your access token is sent in plain text; anyone on the same network can read it. Sign out before joining a network you don't trust.", systemImage: "lock.open")
+                        .font(.footnote).foregroundStyle(Theme.danger)
+                }
                 ConnectionCheck(machine: machine)
                 if machine.isSignedIn {
                     NavigationLink("Notifications and tasks") { AlertSettings(machine: machine) }
@@ -268,13 +277,13 @@ struct MachineDetailView: View {
                 Button {
                     Task {
                         busy = true; defer { busy = false }
-                        do { try await machine.signIn(); error = nil } catch SignInError.cancelled {} catch { self.error = error.localizedDescription }
+                        do { try await machine.signIn(allowHTTP: acceptHTTP); error = nil } catch SignInError.cancelled {} catch { self.error = error.localizedDescription }
                     }
                 } label: { HStack { Text(machine.isSignedIn ? "Sign in again" : "Sign in"); Spacer(); if busy { ProgressView() } } }
                 SecureField("Or paste an access token", text: $token)
                 if !token.isEmpty {
                     Button("Connect with token") {
-                        Task { do { try await machine.useAccessToken(token); token = "" } catch { self.error = error.localizedDescription } }
+                        Task { do { try await machine.useAccessToken(token, allowHTTP: acceptHTTP); token = "" } catch { self.error = error.localizedDescription } }
                     }
                 }
                 if machine.isSignedIn {

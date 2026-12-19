@@ -25,6 +25,14 @@ struct VaultGate: View {
                 .background(Theme.background)
             }
         }
+        .privacySensitive()
+        // Cover the list before iOS takes the app-switcher snapshot, independent of the re-lock below.
+        .overlay {
+            if scenePhase != .active {
+                ZStack { Theme.background; Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(Theme.textTertiary) }
+                    .ignoresSafeArea()
+            }
+        }
         .navigationTitle("Vault")
         .workspaceBar()
         .task { if !unlocked { await unlock() } }
@@ -122,6 +130,8 @@ struct VaultView: View {
         .searchable(text: $query, prompt: "Search the vault")
         .scrollContentBackground(.hidden)
         .background(Theme.background)
+        // Identifiers and sites are redacted in screenshots and recordings when the system setting is on.
+        .privacySensitive()
         .overlay { if loading && items.isEmpty { ProgressView() } }
         .refreshable { await load() }
         .task(id: botName) { await load() }

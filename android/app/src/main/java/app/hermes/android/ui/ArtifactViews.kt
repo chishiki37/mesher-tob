@@ -501,6 +501,13 @@ private fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> U
 @Composable
 fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
     val links = androidx.compose.ui.platform.LocalUriHandler.current
+    // WebView's hasGesture() is also true for script that runs after any tap on the page, so it can't tell a link
+    // tap from agent-authored script. Every outbound link therefore waits for the user to confirm its address here.
+    val pendingLink = remember { mutableStateOf<String?>(null) }
+    pendingLink.value?.let { url ->
+        ConfirmDialog("Open this page?", url, confirm = "Open", destructive = false,
+            onConfirm = { links.openUri(url) }, onDismiss = { pendingLink.value = null })
+    }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -515,7 +522,7 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.setGeolocationEnabled(false)
-                webViewClient = SandboxClient(links)
+                webViewClient = SandboxClient { url -> if (pendingLink.value == null) pendingLink.value = url }
                 webChromeClient = WebChromeClient()
             }
         },
@@ -529,11 +536,12 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
     )
 }
 
-private class SandboxClient(private val links: androidx.compose.ui.platform.UriHandler) : WebViewClient() {
+private class SandboxClient(private val onLink: (String) -> Unit) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val scheme = request.url.scheme?.lowercase()
-        if (request.hasGesture() && request.isForMainFrame && scheme in setOf("https", "http")) {
-            links.openUri(request.url.toString())
+        // Only asks: the page never navigates, and nothing opens until the user confirms the address.
+        if (request.hasGesture() && request.isForMainFrame && scheme in setOf("https", "http") && request.url.userInfo == null) {
+            onLink(request.url.toString())
         }
         return scheme != "about"
     }

@@ -20,7 +20,8 @@ enum MediaRefs {
             var p = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t`\"'<>"))
             while let last = p.last, ".,;:!?)]}*_".contains(last) { p.removeLast() }
             if p.hasPrefix("file://") { p = String(p.dropFirst(7)).removingPercentEncoding ?? p }
-            guard p.hasPrefix("/") || p.hasPrefix("~/"), fileExts.contains(ext(p)), !paths.contains(p) else { return }
+            guard p.hasPrefix("/") || p.hasPrefix("~/"), fileExts.contains(ext(p)), ArtifactLogic.isPreviewable(p),
+                  !paths.contains(p) else { return }
             paths.append(p)
         }
         var shown = text

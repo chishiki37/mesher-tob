@@ -85,7 +85,8 @@ object MediaRefs {
             var p = raw.trim(' ', '\t', '`', '"', '\'', '<', '>')
             while (p.isNotEmpty() && p.last() in ".,;:!?)]}*_") p = p.dropLast(1)
             if (p.startsWith("file://")) p = android.net.Uri.decode(p.removePrefix("file://"))
-            if ((p.startsWith("/") || p.startsWith("~/")) && ext(p) in fileExts && p !in paths) paths += p
+            if ((p.startsWith("/") || p.startsWith("~/")) && ext(p) in fileExts &&
+                app.hermes.android.model.ArtifactLogic.isPreviewable(p) && p !in paths) paths += p
         }
         mediaTag.findAll(text).forEach { add(it.groupValues[1]) }
         mdLink.findAll(text).forEach { add(it.groupValues[1]) }

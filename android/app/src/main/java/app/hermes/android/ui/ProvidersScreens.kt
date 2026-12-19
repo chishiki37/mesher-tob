@@ -56,7 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.core.Haptics
 import app.hermes.android.core.copyToClipboard
-import app.hermes.android.core.openUrl
+import app.hermes.android.core.openSecureWebUrl
+import app.hermes.android.core.refusedUrlMessage
+import app.hermes.android.core.urlHost
 import app.hermes.android.model.ModelProvider
 import app.hermes.android.vm.ApiKeyVar
 import app.hermes.android.vm.CustomEndpointInfo
@@ -301,7 +303,7 @@ private fun ProviderDetailScreen(machine: Machine, entry: ProviderEntry, keys: L
                 FormSection {
                     FormRow("Status", if (entry.connected) "Connected" else "Not connected")
                     if (entry.detail.isNotEmpty()) { FormDivider(); FormRow("Using", entry.detail) }
-                    entry.docsURL?.let { u -> FormDivider(); FormRow("Get a key or learn more", chevron = true, onClick = { openUrl(u) }) }
+                    entry.docsURL?.let { u -> FormDivider(); FormRow("Get a key or learn more", chevron = true, onClick = { openSecureWebUrl(u) }) }
                 }
             }
             account?.let { a ->
@@ -472,7 +474,7 @@ private fun ApiKeyScreen(machine: Machine, variable: ApiKeyVar, onChange: suspen
             if (variable.description.isNotEmpty()) Text(variable.description, color = Theme.textTertiary, fontSize = 12.sp)
             variable.url?.let { u ->
                 Text("Get a ${variable.providerLabel} key", color = Theme.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { openUrl(u) })
+                    modifier = Modifier.clickable { openSecureWebUrl(u) })
             }
             Text("Hermes checks the key with ${variable.providerLabel} before saving it on ${machine.label}.", color = Theme.textTertiary, fontSize = 12.sp)
             message?.let { Text(it, color = if (failed) Theme.danger else Theme.textSecondary, fontSize = 13.sp) }
@@ -498,8 +500,8 @@ private fun OAuthSignInScreen(machine: Machine, provider: OAuthProviderInfo, onC
             val s = machine.startOAuth(provider.id)
             start = s
             when (s) {
-                is OAuthStart.DeviceCode -> { session = s.session; status = "Waiting for you to approve…"; openUrl(s.verifyURL) }
-                is OAuthStart.Browser -> { session = s.session; status = ""; openUrl(s.authURL) }
+                is OAuthStart.DeviceCode -> { session = s.session; status = "Waiting for you to approve…" }
+                is OAuthStart.Browser -> { session = s.session; status = "" }
             }
             val sid = session ?: return@LaunchedEffect
             while (!done) {
@@ -532,7 +534,7 @@ private fun OAuthSignInScreen(machine: Machine, provider: OAuthProviderInfo, onC
                 null -> Row(verticalAlignment = Alignment.CenterVertically) { Spinner(); Spacer(Modifier.width(10.dp)); Text(status, color = Theme.textSecondary) }
                 is OAuthStart.DeviceCode -> {
                     Text("1. Open the sign-in page", color = Theme.textPrimary)
-                    Pill("Open ${android.net.Uri.parse(s.verifyURL).host ?: "page"}", PillStyle.OUTLINE) { openUrl(s.verifyURL) }
+                    Pill("Open ${urlHost(s.verifyURL) ?: "page"}", PillStyle.OUTLINE) { if (!openSecureWebUrl(s.verifyURL)) error = refusedUrlMessage(s.verifyURL) }
                     Text("2. Enter this code", color = Theme.textPrimary)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(s.userCode, color = Theme.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 26.sp, fontWeight = FontWeight.Bold,
@@ -542,7 +544,7 @@ private fun OAuthSignInScreen(machine: Machine, provider: OAuthProviderInfo, onC
                     Text(status, color = Theme.textTertiary, fontSize = 12.sp)
                 }
                 is OAuthStart.Browser -> {
-                    Pill("Open ${provider.name} sign-in", PillStyle.OUTLINE) { openUrl(s.authURL) }
+                    Pill("Open ${urlHost(s.authURL) ?: provider.name + " sign-in"}", PillStyle.OUTLINE) { if (!openSecureWebUrl(s.authURL)) error = refusedUrlMessage(s.authURL) }
                     Field(code, { code = it }, "Paste the code shown after signing in")
                     Pill("Finish sign-in", enabled = code.isNotBlank()) {
                         val sid = session ?: return@Pill

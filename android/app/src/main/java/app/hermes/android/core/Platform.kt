@@ -80,6 +80,35 @@ fun copyToClipboard(text: String) {
     cm.setPrimaryClip(ClipData.newPlainText("Hermes", text))
 }
 
+/**
+ * True for an https address with a host and no embedded user:password. Sign-in pages, provider docs and connector
+ * logos that the gateway hands back must pass this before the phone opens or fetches them, so a compromised or
+ * manipulated gateway cannot launch other apps (custom schemes, intent:, market:) or send credentials in a URL.
+ */
+fun isSecureWebUrl(url: String): Boolean {
+    val u = try { Uri.parse(url.trim()) } catch (_: Exception) { return false }
+    return u.scheme?.lowercase() == "https" && !u.host.isNullOrEmpty() && u.userInfo == null
+}
+
+/** Host shown on an "Open …" button, so the user sees where a sign-in goes before opening it. */
+fun urlHost(url: String): String? = try { Uri.parse(url.trim()).host } catch (_: Exception) { null }
+
+/** Message shown when a gateway-supplied address is refused. */
+fun refusedUrlMessage(url: String): String =
+    "Hermes sent an address that isn't a secure web page (" + url.take(60) + "), so it wasn't opened."
+
+/** Opens a gateway-supplied web page in the browser. Returns false, opening nothing, unless [isSecureWebUrl] holds. */
+fun openSecureWebUrl(url: String): Boolean {
+    if (!isSecureWebUrl(url)) return false
+    val ctx: Context = AppContext.activity ?: AppContext.app
+    return try {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).addCategory(Intent.CATEGORY_BROWSABLE)
+        if (ctx !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+        true
+    } catch (_: Exception) { false }
+}
+
 fun openUrl(url: String) {
     val ctx: Context = AppContext.activity ?: AppContext.app
     try {

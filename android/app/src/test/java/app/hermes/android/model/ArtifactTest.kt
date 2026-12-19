@@ -26,4 +26,14 @@ class ArtifactTest {
         assertTrue(doc.contains("form-action 'none'"))
         assertNull(ArtifactKind.of("sample.html.exe"))
     }
+
+    @Test fun previewsRefuseTraversalAndCredentials() {
+        assertTrue(ArtifactLogic.isPreviewable("/home/me/.hermes/cache/chart.png"))
+        assertTrue(ArtifactLogic.isPreviewable("~/notes/report.md"))
+        assertFalse(ArtifactLogic.isPreviewable("/home/me/work/../.hermes/x.png"))
+        assertFalse(ArtifactLogic.isPreviewable("~/.hermes/profiles/default/.env"))
+        assertFalse(ArtifactLogic.isPreviewable("~/.hermes/.env.local"))
+        assertFalse(ArtifactLogic.isPreviewable("/home/me/.hermes/auth.json"))
+        assertFalse(ArtifactLogic.isPreviewable("/home/me/.ssh/id_ed25519.pub"))
+    }
 }

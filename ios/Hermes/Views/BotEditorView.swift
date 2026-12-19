@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import CryptoKit
 
 /// Everything about one bot: look, identity, SOUL, model, skills, memory and
 /// routines. Saves through `profiles.configure` / `profiles.set_asset` / `pet.*`,
@@ -12,6 +13,10 @@ struct BotEditorView: View {
     @State private var title = ""
     @State private var description = ""
     @State private var soul = ""
+    @State private var loadedDescription = ""
+    @State private var loadedSoul = ""
+    /// The personality on the machine differs from the one this phone last saved or showed for this bot.
+    @State private var soulChangedOnMachine = false
     @State private var shape: AvatarShape = .circle
     @State private var color: String = AvatarRGB.swatches[8]
     @State private var loaded = false
@@ -62,7 +67,13 @@ struct BotEditorView: View {
                 } header: {
                     Text("Personality (SOUL.md)")
                 } footer: {
-                    Text("Who the bot is and how it speaks. It applies to every new turn.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if soulChangedOnMachine {
+                            Label("This personality changed on the machine since you last saved it here. Check it before saving; the agent itself may have edited it.", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Theme.danger)
+                        }
+                        Text("Who the bot is and how it speaks. It applies to every new turn.")
+                    }
                 }
 
                 Section("Brains") {
@@ -122,6 +133,12 @@ struct BotEditorView: View {
             .foregroundStyle(Theme.textPrimary)
     }
 
+    private var soulSeenKey: String { "soulSeen." + current.id }
+
+    private static func digest(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     private func load() async {
         guard let machine, !loaded else { return }
         title = current.title
@@ -132,6 +149,13 @@ struct BotEditorView: View {
             let d = try await machine.describe(current)
             description = d["description"]?.string ?? current.description
             soul = d["soul"]?.string ?? ""
+            loadedDescription = description
+            loadedSoul = soul
+            if let seen = UserDefaults.standard.string(forKey: soulSeenKey) {
+                soulChangedOnMachine = seen != Self.digest(soul)
+            } else {
+                UserDefaults.standard.set(Self.digest(soul), forKey: soulSeenKey)
+            }
             loaded = true
         } catch {
             self.error = error.localizedDescription
@@ -143,8 +167,20 @@ struct BotEditorView: View {
         saving = true
         defer { saving = false }
         do {
-            try await machine.configure(current, ["description": description, "soul": soul])
+            // Send only what the user changed, so saving a title never re-writes a personality the agent may have edited.
+            var fields: [String: Any] = [:]
+            if description != loadedDescription { fields["description"] = description }
+            if soul != loadedSoul {
+                guard await DeviceAuth.authenticate("Change the personality of \(current.displayName)") else { return }
+                fields["soul"] = soul
+            }
+            if !fields.isEmpty, let message = try await machine.configure(current, fields) {
+                error = "Not saved. Hermes asked before applying this change: \(message)"
+                Haptics.warning()
+                return
+            }
             if title != current.title { try await machine.saveBotMeta(current.name, ["title": title]) }
+            UserDefaults.standard.set(Self.digest(soul), forKey: soulSeenKey)
             Haptics.success()
             dismiss()
         } catch {

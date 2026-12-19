@@ -102,16 +102,27 @@ final class Machine: Identifiable {
     var saved: SavedMachine { SavedMachine(id: id, label: label, url: url) }
     var isSignedIn: Bool { tokens != nil }
     var isConnected: Bool { status == .connected }
+    /// True for a plain-HTTP machine: the token crosses the network unencrypted.
+    var isUnencrypted: Bool { url.scheme?.lowercased() == "http" }
 
     // MARK: Sign-in
 
-    func signIn() async throws {
+    /// `allowHTTP` is the user's explicit "Allow unencrypted HTTP" choice. Only that choice (or one already
+    /// recorded for this machine and URL) lets a plain-HTTP machine sign in; signing in never grants it.
+    func signIn(allowHTTP: Bool = false) async throws {
+        try requireHTTPConsent(allowHTTP)
         let t = try await NativeSignIn().signIn(baseURL: url)
-        try await adopt(t)
+        try await adopt(t, allowHTTP: allowHTTP)
     }
 
-    func useAccessToken(_ token: String) async throws {
-        try await adopt(AuthTokens(accessToken: token))
+    func useAccessToken(_ token: String, allowHTTP: Bool = false) async throws {
+        try await adopt(AuthTokens(accessToken: token), allowHTTP: allowHTTP)
+    }
+
+    private func requireHTTPConsent(_ allowHTTP: Bool) throws {
+        guard !isUnencrypted || allowHTTP || ServerSettings.permits(saved) else {
+            throw GatewayClient.RPCError(code: -1, message: "Turn on \u{201C}Allow unencrypted HTTP\u{201D} to sign in to this machine.")
+        }
     }
 
     @ObservationIgnored private var connecting = false
@@ -143,7 +154,10 @@ final class Machine: Identifiable {
         return await task.value
     }
 
-    private func adopt(_ t: AuthTokens) async throws {
+    private func adopt(_ t: AuthTokens, allowHTTP: Bool) async throws {
+        try requireHTTPConsent(allowHTTP)
+        // Captured before signOut(), which clears any recorded consent.
+        let consented = allowHTTP || ServerSettings.permits(saved)
         if isSignedIn { signOut() } else { invalidateSession() }
         let epoch = sessionEpoch
         connecting = true
@@ -159,7 +173,7 @@ final class Machine: Identifiable {
         }
         guard epoch == sessionEpoch else { throw CancellationError() }
         ServerSettings.setTokens(t, for: id)
-        ServerSettings.rememberConsent(saved)
+        if consented { ServerSettings.rememberConsent(saved) }
         status = .connected
         reconnectDelay = 2
         await refresh()
@@ -506,15 +520,26 @@ final class Machine: Identifiable {
         return (res["jobs"]?.array ?? []).compactMap(Routine.init(row:))
     }
 
+    /// Routines run agent turns with the bot's tools on a schedule, so changing them needs Face ID / passcode,
+    /// the same as Pulse scheduling.
+    private func confirmRoutine(_ reason: String) async throws {
+        guard await DeviceAuth.authenticate(reason) else { throw GatewayClient.RPCError(code: -1, message: "Not confirmed.") }
+    }
+
+    private static func routineLabel(_ r: Routine) -> String { r.name.isEmpty ? String(r.prompt.prefix(40)) : r.name }
+
     func setRoutine(_ r: Routine, enabled: Bool, bot: Bot) async throws {
+        try await confirmRoutine(enabled ? "Resume routine \(Self.routineLabel(r)): \(r.prompt.prefix(80))" : "Pause routine \(Self.routineLabel(r))")
         try await gateway.request("cron.manage", ["action": enabled ? "resume" : "pause", "name": r.id, "profile": bot.name])
     }
 
     func removeRoutine(_ r: Routine, bot: Bot) async throws {
+        try await confirmRoutine("Delete routine \(Self.routineLabel(r))")
         try await gateway.request("cron.manage", ["action": "remove", "name": r.id, "profile": bot.name])
     }
 
     func addRoutine(bot: Bot, name: String, schedule: String, prompt: String) async throws {
+        try await confirmRoutine("Add routine \(name.isEmpty ? String(prompt.prefix(40)) : name)")
         try await gateway.request("cron.manage", ["action": "add", "name": name, "schedule": schedule,
                                                   "prompt": prompt, "profile": bot.name])
     }
@@ -671,6 +696,7 @@ final class Machine: Identifiable {
 
     /// `GET /api/fs/read-text`: always fresh (no cache), so an artifact shows what's on disk now.
     func readText(path: String, profile: String) async throws -> TextFile {
+        guard ArtifactLogic.isPreviewable(path) else { throw GatewayClient.RPCError(code: -1, message: "This file can't be previewed on the phone.") }
         var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-text"), resolvingAgainstBaseURL: false)!
         comps.queryItems = [.init(name: "path", value: path), .init(name: "profile", value: profile)]
         guard let u = comps.url else { throw GatewayClient.RPCError(code: -1, message: "Bad file path") }
@@ -708,6 +734,7 @@ final class Machine: Identifiable {
     /// A file on this machine, as Hermes Desktop reads one for a chat (`GET /api/fs/read-data-url`,
     /// up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
     func fileData(path: String, profile: String) async throws -> Data {
+        guard ArtifactLogic.isPreviewable(path) else { throw GatewayClient.RPCError(code: -1, message: "This file can't be previewed on the phone.") }
         let epoch = sessionEpoch
         let key = "\(profile)|\(path)" as NSString
         if let hit = fileCache.object(forKey: key) { return hit as Data }

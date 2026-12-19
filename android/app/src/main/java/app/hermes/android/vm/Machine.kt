@@ -162,9 +162,25 @@ class Machine(saved: SavedMachine) {
 
     // Sign-in
 
-    suspend fun signIn() = adopt(NativeSignIn.signIn(url))
+    /** True for a plain-HTTP machine: the token crosses the network unencrypted. */
+    val isUnencrypted: Boolean get() = url.startsWith("http://")
 
-    suspend fun useAccessToken(token: String) = adopt(AuthTokens(token))
+    /**
+     * [allowHTTP] is the user's explicit "Allow unencrypted HTTP" choice. Only that choice (or one already recorded
+     * for this machine and URL) lets a plain-HTTP machine sign in; signing in never grants it.
+     */
+    suspend fun signIn(allowHTTP: Boolean = false) {
+        requireHTTPConsent(allowHTTP)
+        adopt(NativeSignIn.signIn(url), allowHTTP)
+    }
+
+    suspend fun useAccessToken(token: String, allowHTTP: Boolean = false) = adopt(AuthTokens(token), allowHTTP)
+
+    private fun requireHTTPConsent(allowHTTP: Boolean) {
+        check(!isUnencrypted || allowHTTP || ServerSettings.permits(saved)) {
+            "Turn on \u201CAllow unencrypted HTTP\u201D to sign in to this machine."
+        }
+    }
 
     private val refreshMutex = Mutex()
     private var sessionEpoch = 0
@@ -190,20 +206,23 @@ class Machine(saved: SavedMachine) {
         fresh
     }
 
-    private suspend fun adopt(t: AuthTokens) {
+    private suspend fun adopt(t: AuthTokens, allowHTTP: Boolean) {
+        requireHTTPConsent(allowHTTP)
+        // Captured before signOut(), which clears any recorded consent.
+        val consented = allowHTTP || ServerSettings.permits(saved)
         if (isSignedIn) signOut()
         val epoch = ++sessionEpoch
         reconnectJob?.cancel()
         reconnectJob = null
         connecting = true
         try {
-            adoptSession(t, epoch)
+            adoptSession(t, epoch, consented)
         } finally {
             if (epoch == sessionEpoch) connecting = false
         }
     }
 
-    private suspend fun adoptSession(t: AuthTokens, epoch: Int) {
+    private suspend fun adoptSession(t: AuthTokens, epoch: Int, consented: Boolean) {
         tokens = t
         status = MachineStatus.Connecting
         try {
@@ -217,7 +236,7 @@ class Machine(saved: SavedMachine) {
             signOut()
             error("Cannot save credentials securely. Check device security and sign in again.")
         }
-        ServerSettings.rememberConsent(saved)
+        if (consented) ServerSettings.rememberConsent(saved)
         status = MachineStatus.Connected
         reconnectDelay = 2_000
         refresh()
@@ -513,15 +532,25 @@ class Machine(saved: SavedMachine) {
         gateway.request("cron.manage", mapOf("action" to "list", "include_disabled" to true, "profile" to bot.name))["jobs"]
             .arr.orEmpty().mapNotNull { Routine.fromRow(it) }
 
+    /** Routines run agent turns with the bot's tools on a schedule, so changing them needs fingerprint / face / PIN, the same as Pulse scheduling. */
+    private suspend fun confirmRoutine(title: String, subtitle: String? = null) {
+        if (!app.hermes.android.core.DeviceAuth.authenticate(title, subtitle)) throw IllegalStateException("Not confirmed.")
+    }
+
+    private fun routineLabel(r: Routine): String = r.name.ifEmpty { r.prompt.take(40) }
+
     suspend fun setRoutine(r: Routine, enabled: Boolean, bot: Bot) {
+        if (enabled) confirmRoutine("Resume routine " + routineLabel(r), r.prompt.take(120)) else confirmRoutine("Pause routine " + routineLabel(r))
         gateway.request("cron.manage", mapOf("action" to if (enabled) "resume" else "pause", "name" to r.id, "profile" to bot.name))
     }
 
     suspend fun removeRoutine(r: Routine, bot: Bot) {
+        confirmRoutine("Delete routine " + routineLabel(r))
         gateway.request("cron.manage", mapOf("action" to "remove", "name" to r.id, "profile" to bot.name))
     }
 
     suspend fun addRoutine(bot: Bot, name: String, schedule: String, prompt: String) {
+        confirmRoutine("Add routine " + name.ifEmpty { prompt.take(40) }, prompt.take(120))
         gateway.request("cron.manage", mapOf("action" to "add", "name" to name, "schedule" to schedule, "prompt" to prompt, "profile" to bot.name))
     }
 
@@ -650,6 +679,7 @@ class Machine(saved: SavedMachine) {
 
     /** `GET /api/fs/read-text`: always fresh (no cache), so an artifact shows what's on disk now. */
     suspend fun readText(path: String, profile: String): TextFile {
+        if (!app.hermes.android.model.ArtifactLogic.isPreviewable(path)) throw RpcError(-1, "This file can't be previewed on the phone.")
         val u = "${url.trimEnd('/')}/api/fs/read-text".toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("path", path).addQueryParameter("profile", profile).build()
         val (body, code) = http(Request.Builder().url(u))
@@ -687,6 +717,7 @@ class Machine(saved: SavedMachine) {
      * up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
      */
     suspend fun fileData(path: String, profile: String): ByteArray {
+        if (!app.hermes.android.model.ArtifactLogic.isPreviewable(path)) throw RpcError(-1, "This file can't be previewed on the phone.")
         val epoch = sessionEpoch
         val key = "$profile|$path"
         fileCache.get(key)?.let { return it }

@@ -2,9 +2,11 @@ package app.hermes.android.ui
 
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Computer
-import android.content.Intent
 import app.hermes.android.core.decodeSampled
-import android.net.Uri
+import app.hermes.android.core.isSecureWebUrl
+import app.hermes.android.core.openSecureWebUrl
+import app.hermes.android.core.refusedUrlMessage
+import app.hermes.android.core.urlHost
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -197,8 +199,8 @@ fun CapabilitiesScreen() {
                 val url = op.connectUrl
                 if (url != null && !opened) {
                     opened = true
-                    connecting[app.slug] = "Finish signing in to ${app.name} in the browser…"
-                    AppContext.activity?.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    if (!openSecureWebUrl(url)) { error = refusedUrlMessage(url); return@launch }
+                    connecting[app.slug] = "Finish signing in to ${app.name} at ${urlHost(url)}…"
                 }
                 if (op.settled || op.opId.isEmpty()) break
                 delay(2000)
@@ -448,7 +450,8 @@ private val logoCache = LinkedHashMap<String, ImageBitmap?>(64, 0.75f, true)
 private fun AppLogo(app: ConnectorApp) {
     var img by remember(app.logoUrl) { mutableStateOf(app.logoUrl?.let { logoCache[it] }) }
     LaunchedEffect(app.logoUrl) {
-        val url = app.logoUrl ?: return@LaunchedEffect
+        // Logos come from the gateway's catalog: fetch only plain https images, never arbitrary schemes or hosts with credentials.
+        val url = app.logoUrl?.takeIf { isSecureWebUrl(it) } ?: return@LaunchedEffect
         if (logoCache.containsKey(url)) { img = logoCache[url]; return@LaunchedEffect }
         val bmp = withContext(Dispatchers.IO) {
             try {
@@ -480,7 +483,7 @@ fun NousSignInScreen(machine: Machine, onSignedIn: () -> Unit) {
     var copied by remember { mutableStateOf(false) }
 
     fun open(url: String) {
-        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
+        if (!openSecureWebUrl(url)) { phase = "failed"; message = refusedUrlMessage(url) }
     }
 
     LaunchedEffect(attempt) {
@@ -489,7 +492,6 @@ fun NousSignInScreen(machine: Machine, onSignedIn: () -> Unit) {
             phase = "failed"; message = "Couldn't start the sign-in: ${e.message}"; return@LaunchedEffect
         }
         start = s; phase = "waiting"
-        s.url?.let { open(it) }
         while (phase == "waiting") {
             if (System.currentTimeMillis() > s.expiresAtMs) { phase = "failed"; message = "The code expired. Try again."; break }
             val res = try { machine.pollNousSignIn(s.sessionId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
@@ -526,7 +528,7 @@ fun NousSignInScreen(machine: Machine, onSignedIn: () -> Unit) {
                     s.url?.let { url ->
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Theme.textPrimary).clickable { open(url) }
                             .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                            Text("Open Nous sign-in", color = Theme.background, fontWeight = FontWeight.SemiBold)
+                            Text("Open " + (urlHost(url) ?: "Nous sign-in"), color = Theme.background, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

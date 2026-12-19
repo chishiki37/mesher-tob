@@ -75,14 +75,14 @@ object AppStore {
     }
 
     /** Adds a machine and signs in to it (browser, or a pasted access token). */
-    suspend fun addMachine(url: String, label: String, token: String?) {
+    suspend fun addMachine(url: String, label: String, token: String?, allowHTTP: Boolean = false) {
         machines.firstOrNull { it.url == url }?.let { existing ->
-            if (token != null) existing.useAccessToken(token) else existing.signIn()
+            if (token != null) existing.useAccessToken(token, allowHTTP) else existing.signIn(allowHTTP)
             return
         }
         val m = Machine(SavedMachine(newId(), label.ifEmpty { ServerSettings.defaultLabel(url) }, url))
         wire(m)
-        if (token != null) m.useAccessToken(token) else m.signIn()
+        if (token != null) m.useAccessToken(token, allowHTTP) else m.signIn(allowHTTP)
         machines = machines + m
         persist()
     }

@@ -423,6 +423,64 @@ class MobileChecks(unittest.TestCase):
             logout = path.read_text().split(" signOut() {",1)[1].split("\n    }",1)[0]
             self.assertLess(logout.index("alerts.erase()"), logout.index("cacheID ="))
 
+    def test_routine_management_is_authenticated(self):
+        for path in (ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"):
+            code = path.read_text()
+            self.assertIn("DeviceAuth.authenticate", code.split(("func " if path.suffix == ".swift" else "fun ") + "confirmRoutine(", 1)[1][:300])
+            for verb in ("setRoutine(", "removeRoutine(", "addRoutine("):
+                body = code.split(("func " if path.suffix == ".swift" else "fun ") + verb, 1)[1][:400]
+                self.assertIn("confirmRoutine(", body.split("cron.manage", 1)[0])
+
+    def test_http_consent_is_user_choice(self):
+        for path in (ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"):
+            code = path.read_text()
+            self.assertIn("if consented", code) if path.suffix == ".swift" else self.assertIn("if (consented)", code)
+            self.assertNotRegex(code, r"\n\s*ServerSettings\.rememberConsent\(saved\)")
+            self.assertIn("requireHTTPConsent(allowHTTP)", code)
+        for path in (ios / "Views/SettingsView.swift", android / "ui/Settings.kt"):
+            code = path.read_text()
+            self.assertIn("allowHTTP", code.split("addMachine(", 1)[1][:250])
+            self.assertIn("signIn(acceptHTTP)" if path.suffix == ".kt" else "signIn(allowHTTP: acceptHTTP)", code)
+
+    def test_gateway_urls_are_checked_before_opening(self):
+        for path in (android / "ui/ProvidersScreens.kt", android / "ui/CapabilitiesScreen.kt",
+                     ios / "Views/ProvidersView.swift", ios / "Views/CapabilitiesView.swift"):
+            code = path.read_text()
+            self.assertNotIn("openURL(", code)
+            self.assertNotIn("openUrl(", code)
+            self.assertNotIn("ACTION_VIEW", code)
+        self.assertNotIn("openURL", (ios / "Views/ProvidersView.swift").read_text().split("private func begin()", 1)[1][:600])
+        self.assertNotIn("open(", (android / "ui/CapabilitiesScreen.kt").read_text().split("phase = \"waiting\"\n", 1)[1][:80])
+
+    def test_artifact_links_need_confirmation(self):
+        code = (android / "ui/ArtifactViews.kt").read_text()
+        client = code.split("private class SandboxClient", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("openUri", client)
+        self.assertIn("ConfirmDialog(\"Open this page?\"", code)
+
+    def test_previews_refuse_sensitive_paths(self):
+        for path in (ios / "ViewModels/Machine.swift", android / "vm/Machine.kt"):
+            code = path.read_text()
+            for verb in ("readText(path", "fileData(path"):
+                self.assertIn("isPreviewable(path)", code.split(("func " if path.suffix == ".swift" else "fun ") + verb, 1)[1][:300])
+        for path in (ios / "Views/MediaViews.swift", android / "ui/MediaViews.kt"):
+            self.assertIn("isPreviewable(p)", path.read_text())
+
+    def test_payment_and_vault_are_capture_protected(self):
+        self.assertIn("SecureWindow()", (android / "ui/SecureEntry.kt").read_text().split("fun PaymentConfirmCard(", 1)[1][:300])
+        self.assertIn(".privacySensitive()", (ios / "Views/SecureEntry.swift").read_text().split("struct PaymentConfirmCard", 1)[1])
+        vault = (ios / "Views/VaultView.swift").read_text()
+        self.assertIn(".privacySensitive()", vault.split("struct VaultGate", 1)[1].split("private func unlock", 1)[0])
+        self.assertGreaterEqual(vault.count(".privacySensitive()"), 4)
+
+    def test_bot_editor_sends_only_changes(self):
+        for path in (ios / "Views/BotEditorView.swift", android / "ui/BotEditor.kt"):
+            code = path.read_text()
+            self.assertNotIn('"soul": soul])', code)
+            self.assertNotIn('"soul" to soul))', code)
+            self.assertIn("loadedSoul", code)
+            self.assertIn("Hermes asked before applying this change", code)
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

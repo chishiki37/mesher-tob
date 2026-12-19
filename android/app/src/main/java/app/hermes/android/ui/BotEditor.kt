@@ -90,6 +90,14 @@ fun BotEditorScreen(bot: Bot) {
     var title by remember { mutableStateOf(current.title) }
     var description by remember { mutableStateOf(current.description) }
     var soul by remember { mutableStateOf("") }
+    var loadedDescription by remember { mutableStateOf("") }
+    var loadedSoul by remember { mutableStateOf("") }
+    // The personality on the machine differs from the one this phone last saved or showed for this bot.
+    var soulChangedOnMachine by remember { mutableStateOf(false) }
+    val seenPrefs = remember { AppContext.app.getSharedPreferences("hermes", android.content.Context.MODE_PRIVATE) }
+    val soulSeenKey = "soulSeen." + bot.id
+    fun digest(s: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     var shape by remember { mutableStateOf(current.shape) }
     var color by remember { mutableStateOf(current.colorHex?.takeIf { parseColor(it) != null } ?: AVATAR_SWATCHES[(nameHash(current.name) % 12).toInt()]) }
     var loaded by remember { mutableStateOf(false) }
@@ -102,6 +110,11 @@ fun BotEditorScreen(bot: Bot) {
             val d = m.describe(current)
             description = d["description"].str ?: current.description
             soul = d["soul"].str ?: ""
+            loadedDescription = description
+            loadedSoul = soul
+            val seen = seenPrefs.getString(soulSeenKey, null)
+            if (seen != null) soulChangedOnMachine = seen != digest(soul)
+            else seenPrefs.edit().putString(soulSeenKey, digest(soul)).apply()
             loaded = true
         } catch (e: Exception) { error = e.message }
     }
@@ -123,8 +136,19 @@ fun BotEditorScreen(bot: Bot) {
             scope.launch {
                 saving = true
                 try {
-                    m.configure(current, mapOf("description" to description, "soul" to soul))
+                    // Send only what the user changed, so saving a title never re-writes a personality the agent may have edited.
+                    val fields = mutableMapOf<String, Any?>()
+                    if (description != loadedDescription) fields["description"] = description
+                    if (soul != loadedSoul) {
+                        if (!app.hermes.android.core.DeviceAuth.authenticate("Change the personality of " + current.displayName)) return@launch
+                        fields["soul"] = soul
+                    }
+                    if (fields.isNotEmpty()) {
+                        val ask = m.configure(current, fields)
+                        if (ask != null) { error = "Not saved. Hermes asked before applying this change: " + ask; Haptics.warning(); return@launch }
+                    }
                     if (title != current.title) m.saveBotMeta(current.name, mapOf("title" to title))
+                    seenPrefs.edit().putString(soulSeenKey, digest(soul)).apply()
                     Haptics.success()
                     Nav.pop()
                 } catch (e: Exception) { error = e.message } finally { saving = false }
@@ -158,6 +182,9 @@ fun BotEditorScreen(bot: Bot) {
             SectionLabel("Personality (SOUL.md)")
             Column(Modifier.padding(horizontal = 16.dp)) {
                 Field(soul, { soul = it }, "Who the bot is and how it speaks", singleLine = false, minLines = 6, maxLines = 20, monospace = true)
+                if (soulChangedOnMachine) Text(
+                    "This personality changed on the machine since you last saved it here. Check it before saving; the agent itself may have edited it.",
+                    color = Theme.danger, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
                 Text("Who the bot is and how it speaks. It applies to every new turn.", color = Theme.textTertiary, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 12.dp, top = 6.dp))
             }

@@ -69,6 +69,10 @@ fun SettingsScreen() {
                         onClick = { Nav.push("machine-${m.id}") { MachineDetailScreen(m) } }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("${m.bots.size} bots", color = Theme.textTertiary, fontSize = 12.sp)
+                            if (m.isUnencrypted) {
+                                Spacer(Modifier.width(8.dp))
+                                Text("HTTP", color = Theme.danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                             Spacer(Modifier.width(8.dp))
                             MachineStatusDot(m.shownStatus)
                         }
@@ -160,7 +164,7 @@ fun AddMachineScreen() {
                     scope.launch {
                         busy = true; error = null
                         try {
-                            AppStore.addMachine(url, label.trim(), if (useToken) token.trim() else null)
+                            AppStore.addMachine(url, label.trim(), if (useToken) token.trim() else null, allowHTTP)
                             Haptics.success()
                             Nav.pop()
                         } catch (_: SignInCancelled) {
@@ -201,6 +205,9 @@ fun MachineDetailScreen(machine: Machine) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Field(label, { label = it }, "Name", label = "Name") }
             FormSection {
                 FormRow("Address", machine.url)
+                if (machine.isUnencrypted) Text(
+                    "Unencrypted connection. Your access token is sent in plain text; anyone on the same network can read it. Sign out before joining a network you don't trust.",
+                    color = Theme.danger, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                 if (ServerSettings.permits(machine.saved)) ConnectionCheck(machine)
                 if (machine.isSignedIn) FormRow("Notifications and tasks", chevron = true, onClick = {
                     Nav.push("alerts-" + machine.id) { AlertSettings(machine) }
@@ -228,14 +235,14 @@ fun MachineDetailScreen(machine: Machine) {
                 FormRow(if (machine.isSignedIn) "Sign in again" else "Sign in", onClick = {
                     scope.launch {
                         busy = true
-                        try { machine.signIn(); error = null } catch (_: SignInCancelled) {} catch (e: Exception) { error = e.message } finally { busy = false }
+                        try { machine.signIn(acceptHTTP); error = null } catch (_: SignInCancelled) {} catch (e: Exception) { error = e.message } finally { busy = false }
                     }
                 }) { if (busy) Spinner(16.dp) }
                 FormDivider()
                 Column(Modifier.padding(12.dp)) { Field(token, { token = it }, "Or paste an access token", secure = true) }
                 if (token.isNotEmpty()) {
                     FormRow("Connect with token", onClick = {
-                        scope.launch { try { machine.useAccessToken(token.trim()); token = "" } catch (e: Exception) { error = e.message } }
+                        scope.launch { try { machine.useAccessToken(token.trim(), acceptHTTP); token = "" } catch (e: Exception) { error = e.message } }
                     })
                 }
                 if (machine.isSignedIn) {
