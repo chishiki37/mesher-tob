@@ -537,6 +537,17 @@ class MobileChecks(unittest.TestCase):
         self.assertIn('Picker("Model", selection: $modelChoice)', (ios / "Views/BotsHomeView.swift").read_text())
         self.assertIn('FormRow("Model", modelChoice?.second', (android / "ui/BotsHome.kt").read_text())
 
+    def test_starter_ideas_in_tasks(self):
+        for path in (ios / "Views/TasksView.swift", android / "ui/TasksScreen.kt"):
+            code = path.read_text()
+            for title in ("Create a Space", "Make a new Bot", "Create a web artifact", "Create a scheduled task", "Set up A2A messaging"):
+                self.assertIn(title, code)
+            self.assertIn("Nothing is sent until you send it", code)
+            self.assertIn("hiddenStarterIdeas", code)
+            self.assertNotIn("prompt.submit", code)
+        for path in (ios / "Views/BotChatView.swift", android / "ui/BotChatScreen.kt"):
+            self.assertIn('"Thinking…"', path.read_text())
+
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
         for name in ("BrowserAgent", "BrowserView", "Artifacts", "ArtifactViews"):

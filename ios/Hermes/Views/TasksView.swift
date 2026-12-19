@@ -18,8 +18,13 @@ struct TasksView: View {
     let menu: () -> Void
     let capabilities: () -> Void
     let selectTab: (RootView.Tab) -> Void
+    let openSpace: (HubRequest) -> Void
     let open: (Bot, String) -> Void
     @State private var entries: [TaskEntry] = []
+    @AppStorage("hiddenStarterIdeas") private var hiddenIdeasRaw = ""
+    @State private var activeIdea: StarterIdea?
+    @State private var pendingIdea: (idea: StarterIdea, answers: [String: String])?
+    @State private var newBotDescription: String?
     @State private var query = ""
     @State private var loading = false
     @State private var failures = 0
@@ -51,8 +56,12 @@ struct TasksView: View {
                 if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
                 if failures > 0 { Text("Couldn't refresh \(failures) machine(s). Pull to retry.").font(.footnote).foregroundStyle(.secondary) }
                 if !loading && visible.isEmpty {
-                    ContentUnavailableView(query.isEmpty ? "No suggestions yet" : "No matches", systemImage: "checklist",
-                        description: Text(query.isEmpty ? "Tasks published by your connected Hermes bots will appear here." : "Try a different search."))
+                    if query.isEmpty {
+                        Text("No suggestions yet. Tasks your Hermes bots publish will appear here.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if visibleIdeas.isEmpty {
+                        ContentUnavailableView("No matches", systemImage: "checklist", description: Text("Try a different search."))
+                    }
                 }
                 ForEach(visible) { entry in
                     VStack(alignment: .leading, spacing: 12) {
@@ -76,6 +85,7 @@ struct TasksView: View {
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
                 }
+                ideasSection
             }.frame(maxWidth: Theme.maxContentWidth, alignment: .leading).padding(20).frame(maxWidth: .infinity)
         }
         .background(Theme.background)
@@ -95,6 +105,73 @@ struct TasksView: View {
             }
         }
     }
+    // MARK: Ideas
+
+    private var hiddenIdeas: Set<String> { Set(hiddenIdeasRaw.split(separator: ",").map(String.init)) }
+    private var visibleIdeas: [StarterIdea] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return StarterIdea.all.filter { !hiddenIdeas.contains($0.id) &&
+            (q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) || $0.detail.localizedCaseInsensitiveContains(q)) }
+    }
+    /// The bot that answers an idea's chat: the default bot of the first signed-in machine.
+    private var ideaBot: Bot? { store.machines.first(where: \.isSignedIn)?.pulseDefault }
+
+    @ViewBuilder private var ideasSection: some View {
+        if !visibleIdeas.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Ideas").font(.title3.bold())
+                Text("Things to try with Hermes.").font(.subheadline).foregroundStyle(.secondary)
+            }.padding(.top, 8)
+            ForEach(visibleIdeas) { idea in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(idea.icon).font(.title2)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(idea.title).font(.headline)
+                            Text(idea.detail).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack {
+                        Button(idea.actionLabel) {
+                            if idea.questions.isEmpty { run(idea, answers: [:]) } else { activeIdea = idea }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(idea.needsBot && ideaBot == nil)
+                        Spacer()
+                        Button("Hide") { hiddenIdeasRaw = (hiddenIdeas.union([idea.id])).sorted().joined(separator: ",") }
+                            .buttonStyle(.bordered)
+                    }
+                }
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
+        if !hiddenIdeas.isEmpty && query.isEmpty {
+            Button("Show \(hiddenIdeas.count) hidden idea\(hiddenIdeas.count == 1 ? "" : "s")") { hiddenIdeasRaw = "" }
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Color.clear.frame(height: 0)
+            .sheet(item: $activeIdea, onDismiss: {
+                // A follow-on screen opens only after the questions sheet has gone.
+                if let pending = pendingIdea { pendingIdea = nil; run(pending.idea, answers: pending.answers) }
+            }) { idea in
+                StarterIdeaSheet(idea: idea) { answers in pendingIdea = (idea, answers); activeIdea = nil }
+            }
+            .sheet(isPresented: Binding(get: { newBotDescription != nil }, set: { if !$0 { newBotDescription = nil } })) {
+                NewBotSheet(initialDescription: newBotDescription ?? "")
+            }
+    }
+
+    private func run(_ idea: StarterIdea, answers: [String: String]) {
+        switch idea.action {
+        case .spaces: openSpace(HubRequest(.spaces))
+        case .newBot: newBotDescription = answers["role"] ?? ""
+        case .chat:
+            guard let bot = ideaBot else { error = "Connect a machine to try this idea."; return }
+            open(bot, idea.draft(answers))
+        }
+    }
+
     private func icon(_ kind: String) -> String {
         switch kind {
         case "email": return "envelope"
@@ -146,5 +223,106 @@ struct TasksView: View {
             try await entry.machine.writeText(path: entry.receipt, text: "{\"dismissed\":true}", profile: entry.owner.name)
             if entry.current { dismissed.insert(entry.id); error = nil }
         } catch { if entry.current { self.error = "Couldn't dismiss this task. Try again." } }
+    }
+}
+
+/// Built-in starter ideas, after Mazin's Muse-style Ideas feed (mazinb/mesher-tob 3967d4a): the ones that
+/// work on any Hermes machine. Chat ideas only fill in a draft; nothing is sent until you send it.
+struct StarterIdea: Identifiable, Hashable {
+    enum Action: Hashable { case chat(String), newBot, spaces }
+    struct Question: Identifiable, Hashable {
+        let id: String
+        let label: String
+        var placeholder = ""
+        /// Empty: a text answer.
+        var options: [String] = []
+    }
+
+    let id: String
+    let icon: String
+    let title: String
+    let detail: String
+    var questions: [Question] = []
+    let actionLabel: String
+    let action: Action
+
+    var needsBot: Bool { if case .chat = action { return true } else { return false } }
+
+    func draft(_ answers: [String: String]) -> String {
+        guard case .chat(let prompt) = action else { return "" }
+        let lines = questions.compactMap { q -> String? in
+            let a = (answers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return a.isEmpty ? nil : "- \(q.label) \(a)"
+        }
+        return ([prompt] + lines).joined(separator: "\n")
+    }
+
+    static let all: [StarterIdea] = [
+        StarterIdea(id: "space", icon: "🗂️", title: "Create a Space",
+                    detail: "Follow a topic or project with its own researched updates and reading list.",
+                    actionLabel: "Open Spaces", action: .spaces),
+        StarterIdea(id: "bot", icon: "🤖", title: "Make a new Bot",
+                    detail: "Spin up a focused assistant with its own personality, memory, routines and model.",
+                    questions: [Question(id: "role", label: "What should this bot handle?", placeholder: "e.g. Research scout, travel planner")],
+                    actionLabel: "Design new Bot", action: .newBot),
+        StarterIdea(id: "web-artifact", icon: "🌐", title: "Create a web artifact",
+                    detail: "Have Hermes build an interactive page, calculator or mini dashboard you can preview and share.",
+                    questions: [Question(id: "kind", label: "What kind of web artifact?",
+                                         options: ["Interactive dashboard", "Calculator / tool", "One-page brief", "Prototype UI"]),
+                                Question(id: "topic", label: "Topic or data:", placeholder: "e.g. Portfolio allocation, sprint tracker")],
+                    actionLabel: "Build web artifact", action: .chat("Build an interactive web artifact for me:")),
+        StarterIdea(id: "scheduled-task", icon: "⏰", title: "Create a scheduled task",
+                    detail: "A morning briefing, price watch or background check that reports back only when something changes.",
+                    questions: [Question(id: "what", label: "What should run on schedule?", placeholder: "e.g. Weekday 8 AM calendar & weather brief"),
+                                Question(id: "when", label: "Schedule:", options: ["Every morning", "Weekdays", "Weekly", "Hourly"])],
+                    actionLabel: "Create scheduled task", action: .chat("Set up a recurring scheduled task for me:")),
+        StarterIdea(id: "a2a", icon: "🔗", title: "Set up A2A messaging",
+                    detail: "Let Hermes delegate work or exchange updates with another agent.",
+                    questions: [Question(id: "target", label: "Target agent or endpoint:", placeholder: "e.g. Finance advisor, or a URL"),
+                                Question(id: "goal", label: "Goal:", options: ["Run handshake test", "Set up recurring handoff", "Inspect connected agents"])],
+                    actionLabel: "Test A2A messaging", action: .chat("Help me set up and test A2A messaging with another agent:")),
+    ]
+}
+
+/// An idea's questions, then its action.
+private struct StarterIdeaSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let idea: StarterIdea
+    let go: ([String: String]) -> Void
+    @State private var answers: [String: String] = [:]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { Text(idea.detail).foregroundStyle(.secondary) }
+                ForEach(idea.questions) { q in
+                    Section(q.label) {
+                        if q.options.isEmpty {
+                            TextField(q.placeholder, text: Binding(get: { answers[q.id] ?? "" }, set: { answers[q.id] = $0 }), axis: .vertical)
+                        } else {
+                            Picker(q.label, selection: Binding(get: { answers[q.id] ?? q.options[0] }, set: { answers[q.id] = $0 })) {
+                                ForEach(q.options, id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.inline)
+                        }
+                    }
+                }
+                Section {
+                    Button(idea.actionLabel) {
+                        var filled = answers
+                        for q in idea.questions where !q.options.isEmpty && filled[q.id] == nil { filled[q.id] = q.options[0] }
+                        go(filled)
+                    }
+                    .fontWeight(.semibold)
+                } footer: {
+                    if idea.needsBot { Text("Opens a chat with a draft you can edit. Nothing is sent until you send it.") }
+                }
+            }
+            .navigationTitle("\(idea.icon) \(idea.title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
+        }
+        .presentationDetents([.large])
     }
 }

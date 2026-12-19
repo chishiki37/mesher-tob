@@ -335,10 +335,10 @@ fun MachinePicker(selection: String?, onSelect: (String) -> Unit) {
 
 /** Bot Mode's "New bot": a new Hermes profile on the chosen machine. */
 @Composable
-fun NewBotScreen() {
+fun NewBotScreen(initialDescription: String = "") {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf(initialDescription) }
     var soul by remember { mutableStateOf("") }
     var machineID by remember { mutableStateOf(AppStore.machines.firstOrNull { it.isConnected }?.id) }
     // Every new bot starts with a random face; the user can change it before creating.

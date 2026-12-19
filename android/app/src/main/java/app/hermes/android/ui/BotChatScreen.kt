@@ -110,7 +110,10 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
 
     val subtitle = when {
         Voice.conversationMode -> if (Voice.isSpeaking) "speaking…" else if (Voice.isListening) "listening…" else "voice"
-        chat?.isStreaming == true -> "typing…"
+        // Thinking until reply text arrives (or while a tool step runs), then Typing.
+        chat?.isStreaming == true -> chat?.messages?.lastOrNull()
+            ?.takeIf { it.role == app.hermes.android.model.Role.ASSISTANT && it.isStreaming && it.text.isNotBlank() && chat?.statusLine == null }
+            ?.let { "Typing…" } ?: "Thinking…"
         else -> listOfNotNull(chat?.modelLabel, if (AppStore.machines.size > 1) AppStore.machine(bot.machineID)?.label else null)
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }

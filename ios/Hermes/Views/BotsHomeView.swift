@@ -700,9 +700,11 @@ struct MachinePicker: View {
 
 /// Bot Mode's "New bot": a new Hermes profile on the chosen machine.
 /// SOUL, model, skills and memory can be changed in the bot editor afterwards.
-private struct NewBotSheet: View {
+struct NewBotSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    /// Pre-fills "What is this bot for?" (from the Tasks tab's Make a new Bot idea).
+    var initialDescription = ""
     @State private var name = ""
     @State private var description = ""
     @State private var soul = ""
@@ -775,7 +777,10 @@ private struct NewBotSheet: View {
         }
         .tint(Theme.textPrimary)
         .presentationBackground(Theme.background)
-        .onAppear { machineID = machineID ?? store.machines.first(where: \.isConnected)?.id }
+        .onAppear {
+            machineID = machineID ?? store.machines.first(where: \.isConnected)?.id
+            if description.isEmpty { description = initialDescription }
+        }
         .task(id: machineID) {
             catalog = nil; modelChoice = ""
             guard let m = machineID.flatMap(store.machine) else { return }

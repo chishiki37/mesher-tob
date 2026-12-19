@@ -264,7 +264,7 @@ struct RootView: View {
 
     private var tasksTab: some View {
         NavigationStack(path: $tasksPath) {
-            TasksView(menu: menu, capabilities: { showCapabilities = true }, selectTab: selectHomeTab) { bot, draft in
+            TasksView(menu: menu, capabilities: { showCapabilities = true }, selectTab: selectHomeTab, openSpace: { hub = $0 }) { bot, draft in
                 store.closeChats()
                 store.openBotChat(bot, side: true)
                 guard let chat = store.chat, chat.bot.id == bot.id else { return }

@@ -81,10 +81,16 @@ struct BotChatView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.textPrimary)
                                 .lineLimit(1)
-                            Text(subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
+                            // A gentle pulse while the bot works (as in mazinb/mesher-tob 1c1fdf7).
+                            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !botIsBusy)) { context in
+                                let t = context.date.timeIntervalSinceReferenceDate
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .lineLimit(1)
+                                    .contentTransition(.opacity)
+                                    .opacity(botIsBusy ? 0.62 + 0.38 * (0.5 + 0.5 * cos(t * 2.4)) : 1)
+                            }
                         }
                     }
                     .padding(.leading, 6).padding(.trailing, 14).padding(.vertical, 5)
@@ -146,7 +152,12 @@ struct BotChatView: View {
 
     private var subtitle: String {
         if voice.conversationMode { return voice.isSpeaking ? "speaking…" : voice.isListening ? "listening…" : "voice" }
-        if chat?.isStreaming == true { return "typing…" }
+        if let chat, chat.isStreaming {
+            // Thinking until reply text arrives (or while a tool step runs), then Typing.
+            let typing = chat.messages.last.map { $0.role == .assistant && $0.isStreaming &&
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true && chat.statusLine == nil
+            return typing ? "Typing…" : "Thinking…"
+        }
         let machine = store.machines.count > 1 ? (store.machine(bot.machineID)?.label ?? "") : ""
         return [chat?.modelLabel ?? "", machine].filter { !$0.isEmpty }.joined(separator: " · ")
     }

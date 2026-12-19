@@ -1,6 +1,7 @@
 package app.hermes.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -91,6 +92,9 @@ fun TasksScreen(openMenu: () -> Unit) {
     val visible = entries.filter { it.current && it.id !in dismissed && it.task.expires_at > System.currentTimeMillis() / 1000 }
         .sortedWith(compareByDescending<TaskEntry> { it.task.priority }.thenByDescending { it.task.created_at }.thenBy { it.id })
         .take(5).filter { e -> query.isBlank() || listOf(e.task.title, e.task.reason, e.task.kind, e.task.source, e.machine.label).any { it.contains(query.trim(), true) } }
+    var hiddenIdeas by remember { mutableStateOf(loadHiddenIdeas()) }
+    val ideas = StarterIdea.all.filter { it.id !in hiddenIdeas &&
+        (query.isBlank() || it.title.contains(query.trim(), true) || it.detail.contains(query.trim(), true)) }
 
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         TopBar("Tasks", titleContent = { MenuTitle("Tasks", openMenu) }) {
@@ -107,8 +111,11 @@ fun TasksScreen(openMenu: () -> Unit) {
                 error?.let { item { Text(it, color = Theme.danger) } }
                 if (failures > 0) item { Text("Couldn't refresh $failures machine(s). Pull to retry.", color = Theme.textSecondary) }
                 if (!loading && visible.isEmpty()) item {
-                    Text(if (query.isBlank()) "No suggestions yet" else "No matches", style = MaterialTheme.typography.titleMedium, color = Theme.textPrimary)
-                    Text(if (query.isBlank()) "Tasks published by your connected Hermes bots will appear here." else "Try a different search.", color = Theme.textSecondary)
+                    if (query.isBlank()) Text("No suggestions yet. Tasks your Hermes bots publish will appear here.", color = Theme.textSecondary)
+                    else if (ideas.isEmpty()) {
+                        Text("No matches", style = MaterialTheme.typography.titleMedium, color = Theme.textPrimary)
+                        Text("Try a different search.", color = Theme.textSecondary)
+                    }
                 }
                 items(visible, key = { it.id }) { entry ->
                     Column(Modifier.fillMaxWidth().background(Theme.surface, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -154,8 +161,122 @@ fun TasksScreen(openMenu: () -> Unit) {
                         }
                     }
                 }
+                if (ideas.isNotEmpty()) item {
+                    Text("Ideas", style = MaterialTheme.typography.titleLarge, color = Theme.textPrimary, modifier = Modifier.padding(top = 8.dp))
+                    Text("Things to try with Hermes.", color = Theme.textSecondary)
+                }
+                items(ideas, key = { "idea-" + it.id }) { idea ->
+                    Column(Modifier.fillMaxWidth().background(Theme.surface, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(idea.icon, style = MaterialTheme.typography.headlineSmall)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(idea.title, style = MaterialTheme.typography.titleMedium, color = Theme.textPrimary)
+                                Text(idea.detail, color = Theme.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button({
+                                if (idea.questions.isEmpty()) runStarterIdea(idea, emptyMap())
+                                else Nav.push("idea-" + idea.id) { StarterIdeaScreen(idea) }
+                            }, enabled = !idea.needsBot || ideaBot() != null) { Text(idea.actionLabel) }
+                            Spacer(Modifier.weight(1f))
+                            OutlinedButton({ hiddenIdeas = hiddenIdeas + idea.id; saveHiddenIdeas(hiddenIdeas) }) { Text("Hide") }
+                        }
+                    }
+                }
+                if (hiddenIdeas.isNotEmpty() && query.isBlank()) item {
+                    TextButton({ hiddenIdeas = emptySet(); saveHiddenIdeas(hiddenIdeas) }) {
+                        Text("Show ${hiddenIdeas.size} hidden idea" + (if (hiddenIdeas.size == 1) "" else "s"), color = Theme.textSecondary)
+                    }
+                }
             }
         }
         HomeDock(query, { query = it }, Nav.Tab.TASKS, "Search tasks")
+    }
+}
+
+/**
+ * Built-in starter ideas, after Mazin's Muse-style Ideas feed (mazinb/mesher-tob 3967d4a): the ones that
+ * work on any Hermes machine. Chat ideas only fill in a draft; nothing is sent until you send it.
+ */
+data class StarterIdea(
+    val id: String, val icon: String, val title: String, val detail: String,
+    val questions: List<Question> = emptyList(), val actionLabel: String,
+    /** "spaces", "new-bot", or a chat prompt. */
+    val action: String,
+) {
+    /** [options] empty: a text answer. */
+    data class Question(val id: String, val label: String, val placeholder: String = "", val options: List<String> = emptyList())
+
+    val needsBot get() = action != "spaces" && action != "new-bot"
+
+    fun draft(answers: Map<String, String>): String =
+        (listOf(action) + questions.mapNotNull { q -> answers[q.id]?.trim()?.takeIf { it.isNotEmpty() }?.let { "- ${q.label} $it" } })
+            .joinToString("\n")
+
+    companion object {
+        val all = listOf(
+            StarterIdea("space", "🗂️", "Create a Space", "Follow a topic or project with its own researched updates and reading list.",
+                actionLabel = "Open Spaces", action = "spaces"),
+            StarterIdea("bot", "🤖", "Make a new Bot", "Spin up a focused assistant with its own personality, memory, routines and model.",
+                listOf(Question("role", "What should this bot handle?", "e.g. Research scout, travel planner")),
+                actionLabel = "Design new Bot", action = "new-bot"),
+            StarterIdea("web-artifact", "🌐", "Create a web artifact",
+                "Have Hermes build an interactive page, calculator or mini dashboard you can preview and share.",
+                listOf(Question("kind", "What kind of web artifact?", options = listOf("Interactive dashboard", "Calculator / tool", "One-page brief", "Prototype UI")),
+                    Question("topic", "Topic or data:", "e.g. Portfolio allocation, sprint tracker")),
+                actionLabel = "Build web artifact", action = "Build an interactive web artifact for me:"),
+            StarterIdea("scheduled-task", "⏰", "Create a scheduled task",
+                "A morning briefing, price watch or background check that reports back only when something changes.",
+                listOf(Question("what", "What should run on schedule?", "e.g. Weekday 8 AM calendar & weather brief"),
+                    Question("when", "Schedule:", options = listOf("Every morning", "Weekdays", "Weekly", "Hourly"))),
+                actionLabel = "Create scheduled task", action = "Set up a recurring scheduled task for me:"),
+            StarterIdea("a2a", "🔗", "Set up A2A messaging", "Let Hermes delegate work or exchange updates with another agent.",
+                listOf(Question("target", "Target agent or endpoint:", "e.g. Finance advisor, or a URL"),
+                    Question("goal", "Goal:", options = listOf("Run handshake test", "Set up recurring handoff", "Inspect connected agents"))),
+                actionLabel = "Test A2A messaging", action = "Help me set up and test A2A messaging with another agent:"),
+        )
+    }
+}
+
+private val ideaPrefs get() = app.hermes.android.core.AppContext.app.getSharedPreferences("hermes", android.content.Context.MODE_PRIVATE)
+private fun loadHiddenIdeas(): Set<String> = ideaPrefs.getStringSet("hiddenStarterIdeas", emptySet()).orEmpty().toSet()
+private fun saveHiddenIdeas(ids: Set<String>) { ideaPrefs.edit().putStringSet("hiddenStarterIdeas", ids).apply() }
+
+/** The bot that answers an idea's chat: the default bot of the first signed-in machine. */
+private fun ideaBot(): Bot? = AppStore.machines.firstOrNull { it.isSignedIn }?.pulseDefault
+
+private fun runStarterIdea(idea: StarterIdea, answers: Map<String, String>) {
+    when (idea.action) {
+        "spaces" -> showHub("Spaces")
+        "new-bot" -> Nav.push("new-bot") { NewBotScreen(answers["role"].orEmpty()) }
+        else -> {
+            val bot = ideaBot() ?: return
+            AppStore.closeChats()
+            Nav.openRoute(ChatRoute.Side(bot, null, "New chat"))
+            AppStore.chat?.takeIf { it.bot.id == bot.id }?.draft = idea.draft(answers)
+        }
+    }
+}
+
+/** An idea's questions, then its action. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun StarterIdeaScreen(idea: StarterIdea) {
+    val answers = remember { mutableStateMapOf<String, String>().apply { idea.questions.filter { it.options.isNotEmpty() }.forEach { put(it.id, it.options[0]) } } }
+    OverlayScreen(idea.icon + " " + idea.title) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(idea.detail, color = Theme.textSecondary)
+            for (q in idea.questions) {
+                Text(q.label, color = Theme.textPrimary, style = MaterialTheme.typography.titleSmall)
+                if (q.options.isEmpty()) Field(answers[q.id].orEmpty(), { answers[q.id] = it }, q.placeholder, singleLine = false, minLines = 2)
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (o in q.options) FilterChip(answers[q.id] == o, { answers[q.id] = o }, { Text(o) })
+                }
+            }
+            Button({ Nav.pop(); runStarterIdea(idea, answers.toMap()) }, Modifier.fillMaxWidth()) { Text(idea.actionLabel) }
+            if (idea.needsBot) Text("Opens a chat with a draft you can edit. Nothing is sent until you send it.",
+                color = Theme.textTertiary, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
