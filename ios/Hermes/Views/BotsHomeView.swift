@@ -164,6 +164,7 @@ struct HomeDock: View {
                 HStack(spacing:4) {
                     tabButton(.bots, title:"Bots", icon:"person.2.fill")
                     tabButton(.chats, title:"Chat", icon:"bubble.left.and.bubble.right.fill")
+                    tabButton(.tasks, title:"Tasks", icon:"checklist")
                 }
                 .padding(4)
                 .floatingSurface(Capsule())

@@ -105,7 +105,9 @@ class MobileChecks(unittest.TestCase):
                       'CapabilitiesButton { searching = false; capabilities() }', '.accessibilityAddTraits'):
             self.assertIn(token,home)
         self.assertEqual(root.count("selectTab:selectHomeTab"),2)
-        self.assertIn("choose(selected == .bots ? .bots : .chats)",root)
+        self.assertIn("case .tasks: choose(.tasks)",root)
+        self.assertIn("tabButton(.tasks",home)
+        self.assertIn("TasksView(menu:",root)
         home=(android/"ui/BotsHome.kt").read_text()
         chats=(android/"ui/ChatsScreen.kt").read_text()
         self.assertIn('HomeDock(query,{ query=it },Nav.Tab.BOTS',home)

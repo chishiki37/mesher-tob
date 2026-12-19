@@ -102,13 +102,14 @@ private final class PrivacyCover: UIView {}
 
 /// Each drawer destination retains its own conversation history.
 struct RootView: View {
-    enum Tab: Hashable { case bots, chats }
+    enum Tab: Hashable { case bots, chats, tasks }
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .bots
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
+    @State private var tasksPath: [ChatRoute] = []
     @State private var showSettings = false
     @State private var drawer = false
     @State private var device: Machine?
@@ -120,6 +121,7 @@ struct RootView: View {
         switch choice {
         case .bots: hub = nil; tab = .bots
         case .chats: hub = nil; tab = .chats
+        case .tasks: hub = nil; tab = .tasks
         case .settings: showSettings = true
         case .add: adding = true
         case .machine(let m): device = m
@@ -154,7 +156,7 @@ struct RootView: View {
                 }))
                 .environment(\.openChatRoute, { route in
                     hub = nil
-                    if tab == .bots { botsPath = [route] } else { chatsPath = [route] }
+                    switch tab { case .bots: botsPath = [route]; case .chats: chatsPath = [route]; case .tasks: tasksPath = [route] }
                 })
             }
         }
@@ -164,7 +166,7 @@ struct RootView: View {
                 if drawer {
                     WorkspaceMenu(active:tab, current:hub, choose:choose)
                         .transition(.move(edge:.leading)).zIndex(2)
-                } else if hub == nil && (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty) {
+                } else if hub == nil && (tab == .bots ? botsPath.isEmpty : tab == .chats ? chatsPath.isEmpty : tasksPath.isEmpty) {
                     Color.clear.frame(width:16).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance:20).onEnded { value in
                             if value.translation.width > 45 && abs(value.translation.height) < value.translation.width { menu() }
@@ -172,7 +174,7 @@ struct RootView: View {
                 }
             }
             .dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer &&
-                (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty))
+                (tab == .bots ? botsPath.isEmpty : tab == .chats ? chatsPath.isEmpty : tasksPath.isEmpty))
             .sheet(isPresented:$adding) { AddMachineSheet() }
             .sheet(item:$device) { m in
                 NavigationStack {
@@ -220,9 +222,11 @@ struct RootView: View {
                 }
                 botsPath.removeAll(where: signedOut)
                 chatsPath.removeAll(where: signedOut)
+                tasksPath.removeAll(where: signedOut)
             }
             .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
+            .onChange(of: tasksPath) { old, new in pathChanged(old, new, visible: tab == .tasks) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await store.wakeAll() } }
@@ -238,6 +242,7 @@ struct RootView: View {
         switch tab {
         case .bots: botsTab
         case .chats: chatsTab
+        case .tasks: tasksTab
         }
     }
 
@@ -257,13 +262,27 @@ struct RootView: View {
         .environment(\.openChatRoute, { route in chatsPath.append(route) })
     }
 
+    private var tasksTab: some View {
+        NavigationStack(path: $tasksPath) {
+            TasksView(menu: menu, capabilities: { showCapabilities = true }, selectTab: selectHomeTab) { bot, draft in
+                store.closeChats()
+                store.openBotChat(bot, side: true)
+                guard let chat = store.chat, chat.bot.id == bot.id else { return }
+                chat.draft = draft
+                tasksPath = [.side(bot, sessionID: nil, title: "New chat")]
+            }
+            .navigationDestination(for: ChatRoute.self, destination: destination)
+        }
+        .environment(\.openChatRoute, { route in tasksPath.append(route) })
+    }
+
     private func selectHomeTab(_ selected: Tab) {
-        choose(selected == .bots ? .bots : .chats)
+        switch selected { case .bots: choose(.bots); case .chats: choose(.chats); case .tasks: choose(.tasks) }
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
-        let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
+        let top: ChatRoute? = (newTab == .bots ? botsPath : newTab == .chats ? chatsPath : tasksPath).last
         reopen(top)
     }
 

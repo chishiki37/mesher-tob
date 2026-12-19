@@ -155,3 +155,15 @@ let fresh = PulseSpace(name: "AI News", interests: "AI models\nResearch\nProduct
 precondition(fresh.oneTimePrompt(web: true).hasSuffix(" "))
 precondition(fresh.matchesGenerationPrompt(fresh.oneTimePrompt(web: true).trimmingCharacters(in: .whitespacesAndNewlines)))
 precondition(!fresh.matchesGenerationPrompt("Why hasn't this been added to the space yet?"))
+
+let taskJSON = """
+{"version":1,"tasks":[
+{"id":"report","title":"Review report","reason":"Due soon","context":"Draft only","source":"default","kind":"document","priority":80,"created_at":1,"expires_at":200},
+{"id":"../escape","title":"Invalid","reason":"Due","context":"Draft","source":"default","kind":"custom","priority":100,"created_at":1,"expires_at":200},
+{"id":"expired","title":"Expired","reason":"Due","context":"Draft","source":"default","kind":"custom","priority":100,"created_at":1,"expires_at":50}
+]}
+"""
+let suggestions = try! ProactiveTask.decode(taskJSON, now: 100)
+precondition(suggestions.map(\.id) == ["report"])
+precondition(suggestions[0].draft.contains("Ask me before taking external actions"))
+precondition((try? ProactiveTask.decode(taskJSON.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"), now: 100)) == nil)

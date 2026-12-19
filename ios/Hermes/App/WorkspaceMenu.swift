@@ -20,7 +20,7 @@ extension Machine {
     }
 }
 enum WorkspaceChoice {
-    case bots, chats, attention, settings, capabilities, add, close
+    case bots, chats, tasks, attention, settings, capabilities, add, close
     case machine(Machine), hub(HubRequest)
 }
 
@@ -115,6 +115,7 @@ struct WorkspaceMenu: View {
                         VStack(alignment:.leading,spacing:3) {
                             row("Bots","person.2",.bots,selected:current == nil && active == .bots)
                             row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
+                            row("Tasks","checklist",.tasks,selected:current == nil && active == .tasks)
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
                             row("Capabilities","square.grid.2x2",.capabilities)
                             Divider().padding(.vertical,10)

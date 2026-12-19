@@ -38,6 +38,7 @@ fun WorkspaceMenu(close:()->Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)) {
             NavigationDrawerItem({ Text("Bots") }, Nav.spacePage==null && Nav.tab==Nav.Tab.BOTS, { close(); Nav.selectTab(Nav.Tab.BOTS) },icon={ Icon(Icons.Default.Groups,null) })
             NavigationDrawerItem({ Text("Chats") }, Nav.spacePage==null && Nav.tab==Nav.Tab.CHATS, { close(); Nav.selectTab(Nav.Tab.CHATS) },icon={ Icon(Icons.Default.Forum,null) })
+            NavigationDrawerItem({ Text("Tasks") }, Nav.spacePage==null && Nav.tab==Nav.Tab.TASKS, { close(); Nav.selectTab(Nav.Tab.TASKS) },icon={ Icon(Icons.Default.Checklist,null) })
             NavigationDrawerItem({ Text("Needs attention ("+AppStore.machines.sumOf { it.attention.size }+")") },false,
                 { close(); Nav.push("attention") { AttentionInbox() } },icon={ Icon(Icons.Default.Inbox,null) })
             NavigationDrawerItem({ Text("Capabilities") },false,{ close(); Nav.push("capabilities") { CapabilitiesScreen() } },icon={ Icon(Icons.Default.Apps,null) })

@@ -18,6 +18,8 @@ The app is unofficial and not affiliated with Nous Research.
 - **Voice.** Dictation, hands-free conversation and read-aloud.
 - **Dark mode by default,** with light mode in Settings.
 
+- **Proactive Tasks (iOS and Android).** Review prioritized, bot-published suggestions across connected machines. See [Tasks setup](TASKS.md).
+
 ## Connecting a machine
 
 Turn on web access on the Hermes machine, then add its address in the app under **Settings → Add a machine**. The full guide, with Hermes Desktop, terminal-only (SSH) and "ask Hermes" options, is in the app and at **[chishiki37.github.io/mesher-tob/setup.html](https://chishiki37.github.io/mesher-tob/setup.html)**.

@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Groups
@@ -179,6 +180,9 @@ fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, place
                 }
                 HomeTabButton("Chat",Icons.Default.Forum,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
                     focus.clearFocus(); Nav.selectTab(Nav.Tab.CHATS)
+                }
+                HomeTabButton("Tasks",Icons.Default.Checklist,selected==Nav.Tab.TASKS,Modifier.weight(1f)) {
+                    focus.clearFocus(); Nav.selectTab(Nav.Tab.TASKS)
                 }
             }
             CapabilitiesButton { focus.clearFocus(); Nav.push("capabilities") { CapabilitiesScreen() } }

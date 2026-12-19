@@ -19,7 +19,7 @@ object Nav {
         var active by mutableStateOf(botID to spaceID)
     }
     var spacePage by mutableStateOf<SpacePage?>(null)
-    enum class Tab { BOTS, CHATS }
+    enum class Tab { BOTS, CHATS, TASKS }
 
     class Overlay(val key: String, val content: @Composable () -> Unit)
 
@@ -27,9 +27,10 @@ object Nav {
         private set
     val botsStack = mutableStateListOf<ChatRoute>()
     val chatsStack = mutableStateListOf<ChatRoute>()
+    val tasksStack = mutableStateListOf<ChatRoute>()
     val overlays = mutableStateListOf<Overlay>()
 
-    private val currentStack get() = if (tab == Tab.BOTS) botsStack else chatsStack
+    val currentStack get() = when (tab) { Tab.BOTS -> botsStack; Tab.CHATS -> chatsStack; Tab.TASKS -> tasksStack }
 
     fun selectTab(t: Tab) {
         spacePage = null

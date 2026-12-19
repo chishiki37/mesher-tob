@@ -16,5 +16,5 @@ trap 'rm -rf "$tmp"' EXIT
   sed -n '/^struct PulseItem:/,/^@MainActor/{ /^@MainActor/!p; }' ios/Hermes/App/Pulse.swift
 } >> "$tmp/Types.swift"
 cp tests/mobile.swift "$tmp/main.swift"
-swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts,Plans}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"
+swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts,Plans,ProactiveTask}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"
 "$tmp/check"
