@@ -145,6 +145,6 @@ struct TasksView: View {
         do {
             try await entry.machine.writeText(path: entry.receipt, text: "{\"dismissed\":true}", profile: entry.owner.name)
             if entry.current { dismissed.insert(entry.id); error = nil }
-        } catch { if entry.current { error = "Couldn't dismiss this task. Try again." } }
+        } catch { if entry.current { self.error = "Couldn't dismiss this task. Try again." } }
     }
 }
