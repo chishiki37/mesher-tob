@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -12,6 +13,21 @@ from pathlib import Path
 ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 KINDS = ("email", "meeting", "reminder", "document", "goal", "custom")
 LIMIT = 50
+# Marks a feed written by a publisher that honours the machine's switch (settings.json).
+GATE = 1
+
+
+class SuggestionsOff(Exception):
+    """Suggestions are off for this machine, so nothing was published."""
+
+
+def is_enabled(home):
+    """The machine's switch: <home>/proactive-tasks/settings.json. Missing or unreadable means off."""
+    try:
+        doc = json.loads((Path(home).expanduser() / "proactive-tasks" / "settings.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("version") == 1 and doc.get("enabled") is True
 
 
 def atomic_json(path, value):
@@ -44,6 +60,9 @@ def publish(home, task, now=None):
     dismissed.mkdir(mode=0o700, exist_ok=True)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # Off by default. The person turns a machine on from the app; until then nothing is written.
+        if not is_enabled(home):
+            raise SuggestionsOff("Suggestions are off for this machine. Nothing was published.")
         path = root / "feed.json"
         doc = json.loads(path.read_text()) if path.exists() else {"version": 1, "tasks": []}
         if doc.get("version") != 1:
@@ -59,11 +78,20 @@ def publish(home, task, now=None):
             item["expires_at"] = now + task["ttl_hours"] * 3600
             rows = [t for t in rows if t["id"] != task["id"]] + [item]
         rows.sort(key=lambda t: (-t["priority"], -t["created_at"], t["id"]))
-        atomic_json(path, {"version": 1, "tasks": rows[:LIMIT]})
+        atomic_json(path, {"version": 1, "gate": GATE, "tasks": rows[:LIMIT]})
         return rows[:LIMIT]
 
 
 def main():
+    if "--status" in sys.argv[1:]:
+        s = argparse.ArgumentParser(description="Print whether suggestions are on for this machine (exit 0 on, 3 off).")
+        s.add_argument("--status", action="store_true")
+        s.add_argument("--home", default="~/.hermes")
+        home = s.parse_args().home
+        (Path(home).expanduser() / "proactive-tasks").mkdir(mode=0o700, parents=True, exist_ok=True)
+        on = is_enabled(home)
+        print("on" if on else "off")
+        sys.exit(0 if on else 3)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--home", default="~/.hermes", help="Home directory of the machine's default Hermes profile")
     p.add_argument("--id", required=True, help="Stable identifier; use a new ID for a new occurrence")
@@ -78,6 +106,9 @@ def main():
     home = args.pop("home")
     try:
         publish(home, args)
+    except SuggestionsOff as exc:
+        print(str(exc) + " Turn this machine on in the app under Suggestions > Machines.", file=sys.stderr)
+        sys.exit(3)
     except (ValueError, OSError, KeyError) as exc:
         p.error(str(exc))
 

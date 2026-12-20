@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Settings
@@ -184,7 +185,7 @@ fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, place
                 HomeTabButton("Chat",Icons.Default.Forum,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
                     focus.clearFocus(); Nav.selectTab(Nav.Tab.CHATS)
                 }
-                HomeTabButton("Tasks",Icons.Default.Checklist,selected==Nav.Tab.TASKS,Modifier.weight(1f)) {
+                HomeTabButton("Suggestions",Icons.Default.Lightbulb,selected==Nav.Tab.TASKS,Modifier.weight(1f)) {
                     focus.clearFocus(); Nav.selectTab(Nav.Tab.TASKS)
                 }
             }

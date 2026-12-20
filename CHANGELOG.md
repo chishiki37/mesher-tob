@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased · Machine-level suggestions
+
+- Suggestions are opt-in per machine, and the switch is saved on the machine (`proactive-tasks/settings.json`). While a machine is off, `proactive_tasks.py` refuses to publish and the apps don't read its feed. Another machine can be turned on later. Machines that are on are shown together, with an "All machines" dropdown that filters the view without changing setup.
+- Turning a machine on adds one managed routine to its default bot ("Suggestions (managed by Mesher Tob)", every day at 8am); turning it off pauses that routine after closing publishing. Routines you made yourself are never changed. The publisher must be at `<default-profile-home>/tools/proactive_tasks.py`.
+- Breaking for existing setups: every machine starts off. Copy the new `scripts/proactive_tasks.py` to each machine and turn the machine on in the app. Older copies of the script ignore the switch; the apps flag them.
+- The Tasks section is now labelled Suggestions (tab, drawer, title, search). Feed paths are unchanged; the feed gains a `gate` mark.
+- Not built or run on a device yet: the Swift and Kotlin changes were checked by reading and by the portable checks only. See [TASKS.md](TASKS.md).
+
 ## Build 29 · Approval responses
 
 - Send the expected approval and clarification fields to session-authority gateways. Preserve legacy replies, guard against duplicate submissions during authentication and clarify response errors. See [BUILD-29.md](BUILD-29.md).

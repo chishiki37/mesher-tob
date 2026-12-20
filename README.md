@@ -18,7 +18,7 @@ The app is unofficial and not affiliated with Nous Research.
 - **Voice.** Dictation, hands-free conversation and read-aloud.
 - **Dark mode by default,** with light mode in Settings.
 
-- **Proactive Tasks (iOS and Android).** Review prioritized, bot-published suggestions across connected machines. See [Tasks setup](TASKS.md).
+- **Suggestions (iOS and Android).** Review prioritized, bot-published suggestions. Opt in machine by machine, see them together, and filter the view by machine. See [Suggestions setup](TASKS.md).
 
 ## Connecting a machine
 

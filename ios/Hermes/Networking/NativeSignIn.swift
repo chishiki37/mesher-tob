@@ -162,8 +162,11 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private func startLoopbackListener(expectedState: String)
         async throws -> (UInt16, AsyncStream<Result<String, Error>>) {
         let params = NWParameters.tcp
+        // Binding to 127.0.0.1 already limits this listener to the device's own loopback.
+        // Don't also set `acceptLocalOnly`: it relies on NECP, which fails inside the iOS
+        // Simulator (`SO_NECP_LISTENUUID failed`), so the gateway's redirect to the
+        // callback is dropped there and sign-in never completes.
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        params.acceptLocalOnly = true
         let l: NWListener
         do { l = try NWListener(using: params) } catch { throw SignInError.listener(error.localizedDescription) }
         listener = l

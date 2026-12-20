@@ -1,3 +1,4 @@
+import json
 """Cross-platform configuration and source invariants. Run from the repository root."""
 from pathlib import Path
 import plistlib
@@ -549,6 +550,157 @@ class MobileChecks(unittest.TestCase):
             self.assertNotIn("prompt.submit", code)
         for path in (ios / "Views/BotChatView.swift", android / "ui/BotChatScreen.kt"):
             self.assertIn('"Thinking…"', path.read_text())
+
+    def test_machine_level_suggestions(self):
+        ios_view = (ios / "Views/TasksView.swift").read_text()
+        android_view = (android / "ui/TasksScreen.kt").read_text()
+        for code in (ios_view, android_view):
+            for text in ("Suggestions are off", "Choose machines", "All machines", "Show in this list" if code is ios_view else "Machines shown",
+                         "stays off until you turn it on", "Off by default, and saved on the machine itself.",
+                         "Turning a machine on adds one routine to its default bot",
+                         "closes publishing first, then pauses that routine.",
+                         "It is shown as paused only once the machine lists it that way",
+                         "A run already in progress finishes and uses the model, but can't publish.",
+                         "Publishing is off and the suggestion routine is paused.",
+                         "Routines you made yourself are never changed",
+                         "Pause suggestion routine", "Schedule suggestion routine",
+                         "older copy that ignores this switch", "so they stay hidden. Pull to retry.",
+                         "No suggestions from the machines shown.", "This phone doesn't write them.",
+                         "This screen doesn't connect apps or move data between machines.", "Review in chat"):
+                self.assertIn(text, code)
+            # Nothing here may claim app access or on-device generation that isn't built, and the
+            # choice is no longer kept on the phone.
+            for text in ("Gmail", "Calendar", "FoundationModels", "on-device", "suggestionMachines"):
+                self.assertNotIn(text, code)
+        # Each machine is asked first, and only machines that say on are read.
+        self.assertIn("await setup.loadAll(signedIn)\n        for m in configured {", ios_view)
+        self.assertNotIn("for m in store.machines where m.isSignedIn {", ios_view)
+        self.assertIn("it.isSignedIn && SuggestionSetup.status[it.id] == SuggestionSetup.Status.ON", android_view)
+        # The list and its machines filter never change a machine's switch; only the setup screen does.
+        ios_list = ios_view.split("struct TasksView: View")[1].split("private struct SuggestionMachinesSheet")[0]
+        android_list = android_view.split("fun TasksScreen(")[1].split("data class StarterIdea(")[0]
+        for code, call in ((ios_list, "setup.set("), (android_list, "SuggestionSetup.set(")):
+            self.assertNotIn(call, code)
+            self.assertNotIn("writeText", code.replace("entry.machine.writeText", ""))
+        # The only routine work is on the managed routine: one add, one resume, one pause, each on an id
+        # that came from SuggestionRoutine.steps. Nothing is removed and the list itself touches no routine.
+        for code in (ios_view, android_view):
+            for call in ("cron.manage", "removeRoutine"):
+                self.assertNotIn(call, code)
+            self.assertEqual(code.count("addRoutine("), 1)
+            self.assertEqual(code.count("setRoutine(found, "), 2)
+            self.assertEqual(code.count("setRoutine("), 2)
+            self.assertIn("SuggestionRoutine.steps(", code)
+        for code in (ios_list, android_list):
+            for call in ("setRoutine", "addRoutine", "routines("):
+                self.assertNotIn(call, code)
+        # A save only counts once the machine confirms it, and a failed first run says what to do.
+        for code in ((ios / "Models/ProactiveTask.swift").read_text(), (android / "model/ProactiveTask.kt").read_text()):
+            for text in ("saveProblem", "run proactive_tasks.py --status on it once to create the folder", "didn't keep the change", "Couldn't confirm the change"):
+                self.assertIn(text, code)
+        self.assertIn("SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer", ios_view)
+        self.assertIn("SuggestionSetting.saveProblem(step.on, saved, answer, m.label)", android_view)
+        # Both calls (the switch and "finish this step") are on the setup screen.
+        self.assertEqual(ios_view.count("setup.set("), 2)
+        self.assertEqual(android_view.count("SuggestionSetup.set("), 2)
+        # The section is labelled for what it holds.
+        self.assertIn('.navigationTitle("Suggestions")', ios_view)
+        self.assertIn('title:"Suggestions"', (ios / "Views/BotsHomeView.swift").read_text())
+        self.assertIn('row("Suggestions"', (ios / "App/WorkspaceMenu.swift").read_text())
+        self.assertIn('TopBar("Suggestions"', android_view)
+        self.assertIn('HomeTabButton("Suggestions"', (android / "ui/BotsHome.kt").read_text())
+        self.assertIn('Text("Suggestions")', (android / "ui/WorkspaceMenu.kt").read_text())
+
+    def test_managed_suggestion_routine_matches_the_publisher(self):
+        import re, subprocess
+        swift = (ios / "Models/ProactiveTask.swift").read_text()
+        kotlin = (android / "model/ProactiveTask.kt").read_text()
+        publisher = Path("scripts/proactive_tasks.py").read_text()
+        # Same name, marker and schedule on both platforms; the schedule is the New routine form's default.
+        def const(code, key):
+            return re.search(r'(?:static let|const val) %s = "([^"]+)"' % key, code, re.I).group(1)
+        for key in ("name", "marker", "schedule"):
+            self.assertEqual(const(swift, key), const(kotlin, key), key)
+        self.assertIn('@State private var schedule = "%s"' % const(swift, "schedule"), (ios / "Views/RoutinesView.swift").read_text())
+        # Same instructions on both platforms, and the commands come from the quoting functions, not from
+        # text pasted into the prompt.
+        def lines(code):
+            body = code.split("func prompt(" if code is swift else "fun prompt(")[1].split("joined(" if code is swift else "joinToString(")[0]
+            return re.findall(r'^\s+"((?:Step|If it does|Do not send).*)",$', body, re.M), body
+        swift_lines, swift_body = lines(swift)
+        kotlin_lines, kotlin_body = lines(kotlin)
+        self.assertEqual(len(swift_lines), 5)
+        self.assertEqual(swift_lines, kotlin_lines)
+        for body, calls in ((swift_body, ("statusCommand(home: home)", "publishCommand(home: home, profile: profile)")),
+                            (kotlin_body, ("statusCommand(home)", "publishCommand(home, profile)"))):
+            for call in calls:
+                self.assertIn(call, body)
+            self.assertNotIn("python3", body)
+        self.assertIn("replacing each <...> with one single-quoted shell argument", swift_body)
+        # Every path and name goes through the quoting functions.
+        for code in (swift, kotlin):
+            self.assertIn('"python3 " + shellPath(publisherPath(', code)
+            self.assertIn('" --home=" + shellPath(home)', code)
+            self.assertIn('--source=" + shellQuote(profile)', code)
+            self.assertIn("isSafeForCommand(home)", code)
+        vectors = json.loads(Path("tests/suggestion_command_vectors.json").read_text())
+        for name in ("tests/mobile.swift", "android/app/src/test/java/app/hermes/android/model/ProactiveTaskTest.kt"):
+            self.assertIn("suggestion_command_vectors.json", Path(name).read_text())
+        # Every flag the routine is told to use is one the publisher accepts.
+        flags = set(re.findall(r"--[a-z-]+", " ".join(v["status"].split("--home=")[1].split("' ")[-1] + " " + v["publish"].split("--id")[1] for v in vectors[:1]))) | {"--home", "--id"}
+        self.assertTrue({"--status", "--id", "--source", "--kind", "--title", "--reason", "--context", "--priority", "--ttl-hours"} <= flags, flags)
+        for flag in flags:
+            self.assertIn('"%s"' % flag, publisher)
+        # The UI and docs don't present the routine's first step as a gate in front of the model.
+        for path in (ios / "Views/TasksView.swift", android / "ui/TasksScreen.kt", Path("TASKS.md")):
+            text = path.read_text()
+            self.assertIn("is an instruction to the bot and not a guarantee", text)
+            self.assertIn("A run already in progress finishes and uses the model, but can't publish.", text)
+        # The apps look for the publisher where the prompt runs it, and accept only one that honours the switch.
+        self.assertIn('home + "/tools/proactive_tasks.py"', swift)
+        self.assertIn('"$home/tools/proactive_tasks.py"', kotlin)
+        for code in (swift, kotlin):
+            for mark in ("def is_enabled(", "class SuggestionsOff"):
+                self.assertIn('"%s"' % mark, code)
+                self.assertIn(mark, publisher)
+        before = subprocess.run(["git", "--no-optional-locks", "show", "HEAD:scripts/proactive_tasks.py"], capture_output=True, text=True)
+        if before.returncode == 0:
+            # The publisher as committed before the switch existed must count as outdated.
+            self.assertNotIn("def is_enabled(", before.stdout)
+
+    def test_apps_write_the_switch_the_publisher_reads(self):
+        import sys, tempfile
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        from proactive_tasks import SuggestionsOff, is_enabled, publish
+        swift = (ios / "Models/ProactiveTask.swift").read_text()
+        kotlin = (android / "model/ProactiveTask.kt").read_text()
+        publisher = Path("scripts/proactive_tasks.py").read_text()
+        # Same file, same place, on both apps and in the publisher.
+        self.assertIn('static let file = "settings.json"', swift)
+        self.assertIn('const val FILE = "settings.json"', kotlin)
+        self.assertIn('"proactive-tasks" / "settings.json"', publisher)
+        self.assertIn('"/proactive-tasks/" + SuggestionSetting.file', (ios / "Views/TasksView.swift").read_text())
+        self.assertIn('"/proactive-tasks/" + SuggestionSetting.FILE', (android / "ui/TasksScreen.kt").read_text())
+        templates = []
+        self.assertIn('"{\\"version\\":1,\\"enabled\\":\\(enabled)}"', swift)
+        templates.append(lambda on: '{"version":1,"enabled":%s}' % ("true" if on else "false"))
+        self.assertIn('"{\\"version\\":1,\\"enabled\\":$enabled}"', kotlin)
+        task = dict(id="a", title="Review", reason="Due", context="Draft", source="default", kind="custom", priority=50, ttl_hours=2)
+        for render in templates:
+            with tempfile.TemporaryDirectory() as home:
+                root = Path(home) / "proactive-tasks"
+                root.mkdir()
+                (root / "settings.json").write_text(render(False))
+                self.assertFalse(is_enabled(home))
+                with self.assertRaises(SuggestionsOff):
+                    publish(home, dict(task), 100)
+                (root / "settings.json").write_text(render(True))
+                self.assertTrue(is_enabled(home))
+                self.assertEqual(len(publish(home, dict(task), 100)), 1)
+        # The feed mark the apps look for is the one the publisher writes.
+        self.assertIn('{"version": 1, "gate": GATE, "tasks": rows[:LIMIT]}', publisher)
+        for code in (swift, kotlin):
+            self.assertIn("feedHonoursSwitch", code)
 
     def test_ios_sources_in_target(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()

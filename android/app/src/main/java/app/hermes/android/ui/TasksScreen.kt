@@ -17,6 +17,10 @@ import androidx.compose.ui.unit.dp
 import app.hermes.android.model.Bot
 import app.hermes.android.model.ChatRoute
 import app.hermes.android.model.ProactiveTask
+import app.hermes.android.model.Routine
+import app.hermes.android.model.SuggestionMachines
+import app.hermes.android.model.SuggestionRoutine
+import app.hermes.android.model.SuggestionSetting
 import app.hermes.android.net.RpcError
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.Machine
@@ -47,7 +51,16 @@ fun TasksScreen(openMenu: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val busy = remember { mutableStateListOf<String>() }
     val dismissed = remember { mutableStateListOf<String>() }
-    val key = AppStore.machines.filter { it.isSignedIn }.map { Triple(it.id, it.planEpoch, it.bots.map(Bot::name)) }
+    // Each machine says whether suggestions are on; the dropdown is a view filter and never changes setup.
+    val picks = SuggestionSetup.picks
+    val signedIn = AppStore.machines.filter { it.isSignedIn }
+    val known = signedIn.map { it.id }
+    val configured = signedIn.filter { picks.isOn(it.id) }
+    val shown = picks.shown(known).toSet()
+    val filtered = picks.isFiltered(known)
+    var machineMenu by remember { mutableStateOf(false) }
+    val chooseMachines = { Nav.push("suggestion-machines") { SuggestionMachinesScreen() } }
+    val key = signedIn.map { Triple(it.id, it.planEpoch, it.bots.map(Bot::name)) }
 
     suspend fun refresh() {
         if (loading) return
@@ -55,13 +68,17 @@ fun TasksScreen(openMenu: () -> Unit) {
         try {
             val next = mutableListOf<TaskEntry>()
             var failed = 0
-            for (machine in AppStore.machines.filter { it.isSignedIn }) {
+            // Each machine says whether suggestions are on. Only those feeds are read.
+            SuggestionSetup.loadAll(AppStore.machines.filter { it.isSignedIn })
+            for (machine in AppStore.machines.filter { it.isSignedIn && SuggestionSetup.status[it.id] == SuggestionSetup.Status.ON }) {
                 val owner = machine.pulseDefault ?: continue
                 val epoch = machine.planEpoch
                 val root = owner.path.ifEmpty { "~/.hermes" } + "/proactive-tasks"
                 try {
                     val file = machine.readText(root + "/feed.json", owner.name)
                     require(!file.binary && !file.truncated)
+                    if (SuggestionSetting.feedHonoursSwitch(file.text)) SuggestionSetup.outdated.remove(machine.id)
+                    else if (machine.id !in SuggestionSetup.outdated) SuggestionSetup.outdated.add(machine.id)
                     val rows = mutableListOf<TaskEntry>()
                     val ranked = ProactiveTask.decode(file.text).sortedWith(
                         compareByDescending<ProactiveTask> { it.priority }.thenByDescending { it.created_at }.thenBy { it.id })
@@ -89,7 +106,9 @@ fun TasksScreen(openMenu: () -> Unit) {
             while (true) { refresh(); delay(60_000) }
         }
     }
-    val visible = entries.filter { it.current && it.id !in dismissed && it.task.expires_at > System.currentTimeMillis() / 1000 }
+    // A machine was just turned on or off: read again.
+    LaunchedEffect(SuggestionSetup.changes) { if (SuggestionSetup.changes > 0) refresh() }
+    val visible = entries.filter { it.current && it.machine.id in shown && it.id !in dismissed && it.task.expires_at > System.currentTimeMillis() / 1000 }
         .sortedWith(compareByDescending<TaskEntry> { it.task.priority }.thenByDescending { it.task.created_at }.thenBy { it.id })
         .take(5).filter { e -> query.isBlank() || listOf(e.task.title, e.task.reason, e.task.kind, e.task.source, e.machine.label).any { it.contains(query.trim(), true) } }
     var hiddenIdeas by remember { mutableStateOf(loadHiddenIdeas()) }
@@ -97,8 +116,8 @@ fun TasksScreen(openMenu: () -> Unit) {
         (query.isBlank() || it.title.contains(query.trim(), true) || it.detail.contains(query.trim(), true)) }
 
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        TopBar("Tasks", titleContent = { MenuTitle("Tasks", openMenu) }) {
-            IconButton({ scope.launch { refresh() } }, enabled = !loading) { Icon(Icons.Default.Refresh, "Refresh tasks") }
+        TopBar("Suggestions", titleContent = { MenuTitle("Suggestions", openMenu) }) {
+            IconButton({ scope.launch { refresh() } }, enabled = !loading) { Icon(Icons.Default.Refresh, "Refresh suggestions") }
         }
         PullToRefreshBox(isRefreshing = loading, onRefresh = { scope.launch { refresh() } },
             modifier = Modifier.weight(1f).widthIn(max = Theme.maxContentWidth).fillMaxWidth()) {
@@ -106,13 +125,49 @@ fun TasksScreen(openMenu: () -> Unit) {
                 item {
                     Text("Suggested for you", style = MaterialTheme.typography.headlineSmall, color = Theme.textPrimary)
                     Spacer(Modifier.height(6.dp))
-                    Text("Your bots surface important work. Review a suggestion before starting a chat.", color = Theme.textSecondary)
+                    when {
+                        signedIn.isEmpty() -> Text("Connect a machine to see suggestions from its bots.", color = Theme.textSecondary)
+                        configured.isNotEmpty() -> {
+                            Text("Your bots surface important work. Review a suggestion before starting a chat.", color = Theme.textSecondary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // "All machines" by default. Ticking and unticking changes this list only.
+                                if (configured.size > 1) Box {
+                                    TextButton({ machineMenu = true }) {
+                                        Text(picks.filterLabel(known) { id -> configured.firstOrNull { it.id == id }?.label.orEmpty() },
+                                            color = Theme.textSecondary, style = MaterialTheme.typography.labelLarge)
+                                        Icon(Icons.Default.ArrowDropDown, "Machines shown", tint = Theme.textSecondary)
+                                    }
+                                    DropdownMenu(machineMenu, { machineMenu = false }, containerColor = Theme.surface) {
+                                        DropdownMenuItem({ Text("All machines") }, { SuggestionSetup.excluded = picks.showAll().excluded },
+                                            leadingIcon = { if (!filtered) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) })
+                                        for (m in configured) DropdownMenuItem({ Text(m.label) }, { SuggestionSetup.excluded = picks.toggleShown(m.id, known).excluded },
+                                            leadingIcon = { if (m.id in shown) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) })
+                                    }
+                                } else Text(configured.first().label, color = Theme.textSecondary, style = MaterialTheme.typography.labelLarge)
+                                Spacer(Modifier.weight(1f))
+                                TextButton(chooseMachines) { Text("Machines") }
+                            }
+                        }
+                        signedIn.all { it.id in SuggestionSetup.status } -> Column(Modifier.fillMaxWidth().background(Theme.surface, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Suggestions are off", style = MaterialTheme.typography.titleMedium, color = Theme.textPrimary)
+                            Text("Turn on suggestions for a machine to let its bots publish them and to see them here. Each machine is set up on its own and stays off until you turn it on.",
+                                color = Theme.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                            Button(chooseMachines) { Text("Choose machines") }
+                        }
+                    }
+                    val unreachable = signedIn.count { SuggestionSetup.status[it.id] == SuggestionSetup.Status.UNREACHABLE }
+                    if (unreachable > 0) Text("Couldn't check suggestions on $unreachable machine(s), so they stay hidden. Pull to retry.",
+                        color = Theme.textSecondary, style = MaterialTheme.typography.bodySmall)
                 }
                 error?.let { item { Text(it, color = Theme.danger) } }
                 if (failures > 0) item { Text("Couldn't refresh $failures machine(s). Pull to retry.", color = Theme.textSecondary) }
                 if (!loading && visible.isEmpty()) item {
-                    if (query.isBlank()) Text("No suggestions yet. Tasks your Hermes bots publish will appear here.", color = Theme.textSecondary)
-                    else if (ideas.isEmpty()) {
+                    if (query.isBlank()) {
+                        if (configured.isNotEmpty() && filtered) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("No suggestions from the machines shown.", color = Theme.textSecondary, modifier = Modifier.weight(1f))
+                            TextButton({ SuggestionSetup.excluded = picks.showAll().excluded }) { Text("Show all") }
+                        } else if (configured.isNotEmpty()) Text("No suggestions yet. What the bots on your machines publish will appear here.", color = Theme.textSecondary)
+                    } else if (ideas.isEmpty()) {
                         Text("No matches", style = MaterialTheme.typography.titleMedium, color = Theme.textPrimary)
                         Text("Try a different search.", color = Theme.textSecondary)
                     }
@@ -154,11 +209,19 @@ fun TasksScreen(openMenu: () -> Unit) {
                                         entry.machine.writeText(entry.receipt, "{\"dismissed\":true}", entry.owner.name)
                                         if (entry.current) { dismissed.add(entry.id); error = null }
                                     } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { if (entry.current) error = "Couldn't dismiss this task. Try again." }
+                                    catch (e: Exception) { if (entry.current) error = "Couldn't dismiss this suggestion. Try again." }
                                     finally { busy.remove(entry.id) }
                                 }
                             }, enabled = entry.id !in busy) { Text("Dismiss") }
                         }
+                    }
+                }
+                val waiting = signedIn.count { SuggestionSetup.status[it.id] == SuggestionSetup.Status.OFF }
+                if (configured.isNotEmpty() && waiting > 0) item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (waiting == 1) "1 machine has suggestions off." else "$waiting machines have suggestions off.",
+                            color = Theme.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(chooseMachines) { Text("Set up") }
                     }
                 }
                 if (ideas.isNotEmpty()) item {
@@ -189,7 +252,7 @@ fun TasksScreen(openMenu: () -> Unit) {
                 }
             }
         }
-        HomeDock(query, { query = it }, Nav.Tab.TASKS, "Search tasks")
+        HomeDock(query, { query = it }, Nav.Tab.TASKS, "Search suggestions")
     }
 }
 
@@ -240,6 +303,199 @@ data class StarterIdea(
 }
 
 private val ideaPrefs get() = app.hermes.android.core.AppContext.app.getSharedPreferences("hermes", android.content.Context.MODE_PRIVATE)
+/**
+ * What each machine says about suggestions, and the machines dropdown's choice. The switch itself is a
+ * file on the machine ([SuggestionSetting]): this only mirrors it while the app runs.
+ */
+private object SuggestionSetup {
+    enum class Status { ON, OFF, NO_DEFAULT_BOT, UNREACHABLE }
+
+    /** Machine id to what that machine last said. Missing: not checked yet. */
+    val status = mutableStateMapOf<String, Status>()
+    /** Machines whose feed was written by an older publisher that ignores the switch. */
+    val outdated = mutableStateListOf<String>()
+    val saving = mutableStateListOf<String>()
+    val saveError = mutableStateMapOf<String, String>()
+    /** View filter only: it never changes which machines are on. */
+    var excluded by mutableStateOf(emptySet<String>())
+    /** Counts switch changes, so the list reads again. */
+    var changes by mutableIntStateOf(0)
+        private set
+
+    val picks get() = SuggestionMachines(status.filterValues { it == Status.ON }.keys.toSet(), excluded)
+
+    enum class RoutineState { ABSENT, SCHEDULED, PAUSED, FOREIGN, UNKNOWN }
+    /** The managed suggestion routine on each machine, as last listed. Only the setup screen asks. */
+    val routine = mutableStateMapOf<String, RoutineState>()
+
+    private fun home(owner: Bot) = owner.path.ifEmpty { "~/.hermes" }
+    private fun path(owner: Bot) = home(owner) + "/proactive-tasks/" + SuggestionSetting.FILE
+    private fun jobs(routines: List<Routine>) = routines.map { SuggestionRoutine.Job(it.id, it.name, it.prompt, it.enabled) }
+    private suspend fun listRoutines(m: Machine, owner: Bot): List<Routine>? =
+        try { m.routines(owner) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+
+    /** Lists the default bot's routines and notes whether the managed one is there. Changes nothing. */
+    suspend fun loadRoutine(m: Machine) {
+        val owner = m.pulseDefault
+        if (owner == null) { routine.remove(m.id); return }
+        val listed = listRoutines(m, owner)
+        if (listed == null) { routine[m.id] = RoutineState.UNKNOWN; return }
+        val all = jobs(listed)
+        val ours = SuggestionRoutine.managed(all)
+        routine[m.id] = when {
+            ours.any { it.enabled } -> RoutineState.SCHEDULED
+            ours.isNotEmpty() -> RoutineState.PAUSED
+            SuggestionRoutine.nameTaken(all) -> RoutineState.FOREIGN
+            else -> RoutineState.ABSENT
+        }
+    }
+    suspend fun loadRoutines(machines: List<Machine>) { for (m in machines) loadRoutine(m) }
+
+    /** Asks the machine. No file means it was never turned on; an unreachable machine counts as not on. */
+    suspend fun load(m: Machine) {
+        val owner = m.pulseDefault
+        if (owner == null) { status[m.id] = Status.NO_DEFAULT_BOT; return }
+        status[m.id] = try {
+            val file = m.readText(path(owner), owner.name)
+            if (!file.binary && !file.truncated && SuggestionSetting.decode(file.text).enabled) Status.ON else Status.OFF
+        } catch (e: CancellationException) { throw e }
+        catch (e: RpcError) { if (e.code == 404) Status.OFF else Status.UNREACHABLE }
+        catch (e: Exception) { Status.UNREACHABLE }
+    }
+
+    suspend fun loadAll(machines: List<Machine>) {
+        for (m in machines) load(m)
+        val known = machines.map { it.id }
+        for (id in status.keys.toList()) if (id !in known) status.remove(id)
+    }
+
+    /**
+     * Turns a machine on or off: the switch on the machine, and the one managed routine on its default bot.
+     * Every step is confirmed by the machine or reported; nothing is shown as done on the request alone.
+     * Adding, resuming or pausing a routine asks for fingerprint / face / PIN, like any routine change.
+     */
+    suspend fun set(m: Machine, on: Boolean) {
+        val owner = m.pulseDefault ?: return
+        if (m.id in saving) return
+        saving.add(m.id)
+        try {
+            val base = home(owner)
+            var publisher = SuggestionRoutine.Publisher.CURRENT
+            if (on) publisher = try {
+                val file = m.readText(SuggestionRoutine.publisherPath(base), owner.name)
+                if (SuggestionRoutine.publisherIsCurrent(file.text)) SuggestionRoutine.Publisher.CURRENT else SuggestionRoutine.Publisher.OUTDATED
+            } catch (e: CancellationException) { throw e }
+            catch (e: RpcError) { if (e.code == 404) SuggestionRoutine.Publisher.MISSING else SuggestionRoutine.Publisher.UNKNOWN }
+            catch (e: Exception) { SuggestionRoutine.Publisher.UNKNOWN }
+            val listed = listRoutines(m, owner)
+            if (on && listed == null) {
+                saveError[m.id] = "Couldn't read the routines on ${m.label}, so nothing was changed. Try again."
+                return
+            }
+            val all = jobs(listed.orEmpty())
+            val problems = mutableListOf<String>()
+            run@ for (step in SuggestionRoutine.steps(on, publisher, all, m.label, base, owner.name)) {
+                when (step) {
+                    is SuggestionRoutine.Step.Blocked -> { saveError[m.id] = step.why; return }
+                    is SuggestionRoutine.Step.SaveSwitch -> {
+                        val saved = try { m.writeText(path(owner), SuggestionSetting(step.on).json, owner.name); true }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { false }
+                        load(m)
+                        val answer = when (status[m.id]) { Status.ON -> true; Status.OFF -> false; else -> null }
+                        val problem = SuggestionSetting.saveProblem(step.on, saved, answer, m.label)
+                        if (problem != null) {
+                            problems += problem
+                            // Not confirmed on: don't schedule model work for a machine that may still be off.
+                            if (step.on) break@run
+                        }
+                    }
+                    is SuggestionRoutine.Step.Add -> try {
+                        m.addRoutine(owner, SuggestionRoutine.NAME, SuggestionRoutine.SCHEDULE, SuggestionRoutine.prompt(base, owner.name))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { problems += SuggestionRoutine.notScheduled(m.label, e.message.orEmpty()) }
+                    is SuggestionRoutine.Step.Resume -> {
+                        val found = listed?.firstOrNull { it.id == step.id } ?: continue@run
+                        try { m.setRoutine(found, true, owner) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { problems += SuggestionRoutine.notScheduled(m.label, e.message.orEmpty()) }
+                    }
+                    is SuggestionRoutine.Step.Pause -> {
+                        val found = listed?.firstOrNull { it.id == step.id } ?: continue@run
+                        try { m.setRoutine(found, false, owner) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { problems += SuggestionRoutine.stillScheduled(owner.displayName, e.message.orEmpty()) }
+                    }
+                }
+            }
+            if (!on && listed == null) problems += SuggestionRoutine.unreadable(m.label)
+            if (!on && SuggestionRoutine.nameTaken(all)) problems += SuggestionRoutine.FOREIGN
+            if (problems.isEmpty()) saveError.remove(m.id) else saveError[m.id] = problems.joinToString(" ")
+            if (status[m.id] != Status.ON) excluded = excluded - m.id
+            // Ask the machine what is scheduled now, rather than assume the calls above took.
+            loadRoutine(m)
+            changes++
+        } finally { saving.remove(m.id) }
+    }
+}
+
+/** Suggestions are opt-in per machine. The switch is saved on the machine, where its publisher checks it. */
+@Composable
+private fun SuggestionMachinesScreen() {
+    val scope = rememberCoroutineScope()
+    val machines = AppStore.machines.filter { it.isSignedIn }
+    LaunchedEffect(Unit) {
+        val all = AppStore.machines.filter { it.isSignedIn }
+        SuggestionSetup.loadAll(all)
+        SuggestionSetup.loadRoutines(all)
+    }
+    OverlayScreen("Suggestion machines") {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(bottom = 24.dp)) {
+            FormSection("Suggest from", footer = "Off by default, and saved on the machine itself. Turning a machine on adds one routine to its default bot, \"${SuggestionRoutine.NAME}\", ${SuggestionRoutine.SCHEDULE}. It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.") {
+                if (machines.isEmpty()) FormRow("Connect a machine first.")
+                for (m in machines) {
+                    val state = SuggestionSetup.status[m.id]
+                    val routine = SuggestionSetup.routine[m.id]
+                    val note = SuggestionSetup.saveError[m.id] ?: when {
+                        state == null -> "Checking…"
+                        state == SuggestionSetup.Status.NO_DEFAULT_BOT -> "Needs exactly one default bot. Its profile holds the switch and the feed."
+                        state == SuggestionSetup.Status.UNREACHABLE -> "Couldn't check this machine. Its suggestions stay hidden until it answers."
+                        state == SuggestionSetup.Status.ON && m.id in SuggestionSetup.outdated -> "The publisher on this machine is an older copy that ignores this switch. Replace it with the current scripts/proactive_tasks.py."
+                        state == SuggestionSetup.Status.ON -> when (routine) {
+                            SuggestionSetup.RoutineState.SCHEDULED -> "Its default bot looks for suggestions ${SuggestionRoutine.SCHEDULE}."
+                            SuggestionSetup.RoutineState.ABSENT, SuggestionSetup.RoutineState.PAUSED -> "On, but the suggestion routine isn't scheduled. Routines you made yourself can still publish."
+                            SuggestionSetup.RoutineState.FOREIGN -> SuggestionRoutine.FOREIGN
+                            SuggestionSetup.RoutineState.UNKNOWN -> "Couldn't read this machine's routines."
+                            null -> null
+                        }
+                        state == SuggestionSetup.Status.OFF && routine == SuggestionSetup.RoutineState.SCHEDULED -> "Publishing is off, but the suggestion routine is still scheduled."
+                        state == SuggestionSetup.Status.OFF && routine == SuggestionSetup.RoutineState.PAUSED -> "Publishing is off and the suggestion routine is paused."
+                        state == SuggestionSetup.Status.OFF && routine == SuggestionSetup.RoutineState.UNKNOWN -> "Publishing is off. Couldn't read this machine's routines to check the suggestion routine."
+                        else -> null
+                    }
+                    // A leftover from a failed or cancelled step, or from another phone: offer to finish it.
+                    val fix = when {
+                        state == SuggestionSetup.Status.OFF && routine == SuggestionSetup.RoutineState.SCHEDULED -> "Pause suggestion routine" to false
+                        state == SuggestionSetup.Status.ON && (routine == SuggestionSetup.RoutineState.ABSENT || routine == SuggestionSetup.RoutineState.PAUSED) -> "Schedule suggestion routine" to true
+                        else -> null
+                    }
+                    // An unreachable machine can be tried again; one without a default bot has nowhere to save.
+                    val canChange = state != null && state != SuggestionSetup.Status.NO_DEFAULT_BOT && m.id !in SuggestionSetup.saving
+                    FormToggle(m.label, state == SuggestionSetup.Status.ON, subtitle = note) { on ->
+                        if (canChange) scope.launch { SuggestionSetup.set(m, on) }
+                    }
+                    if (fix != null) FormRow(fix.first, onClick = { if (canChange) scope.launch { SuggestionSetup.set(m, fix.second) } })
+                }
+            }
+            for (note in listOf(
+                "Suggestions are written on each machine by its bots, with the model set up for that bot. This phone doesn't write them.",
+                "A suggestion only opens a chat draft with the bot that published it. Nothing is sent until you send it.",
+                "Apps are connected per machine in Add capabilities. This screen doesn't connect apps or move data between machines.",
+            )) Text(note, color = Theme.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+    }
+}
+
 private fun loadHiddenIdeas(): Set<String> = ideaPrefs.getStringSet("hiddenStarterIdeas", emptySet()).orEmpty().toSet()
 private fun saveHiddenIdeas(ids: Set<String>) { ideaPrefs.edit().putStringSet("hiddenStarterIdeas", ids).apply() }
 
