@@ -15,10 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.hermes.android.model.Bot
+import app.hermes.android.model.MachineFile
 import app.hermes.android.model.ChatRoute
 import app.hermes.android.model.ProactiveTask
 import app.hermes.android.model.Routine
 import app.hermes.android.model.SuggestionMachines
+import app.hermes.android.model.SuggestionPublisher
 import app.hermes.android.model.SuggestionRoutine
 import app.hermes.android.model.SuggestionSetting
 import app.hermes.android.net.RpcError
@@ -329,7 +331,6 @@ private object SuggestionSetup {
     val routine = mutableStateMapOf<String, RoutineState>()
 
     private fun home(owner: Bot) = owner.path.ifEmpty { "~/.hermes" }
-    private fun path(owner: Bot) = home(owner) + "/proactive-tasks/" + SuggestionSetting.FILE
     private fun jobs(routines: List<Routine>) = routines.map { SuggestionRoutine.Job(it.id, it.name, it.prompt, it.enabled) }
     private suspend fun listRoutines(m: Machine, owner: Bot): List<Routine>? =
         try { m.routines(owner) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
@@ -351,16 +352,51 @@ private object SuggestionSetup {
     }
     suspend fun loadRoutines(machines: List<Machine>) { for (m in machines) loadRoutine(m) }
 
-    /** Asks the machine. No file means it was never turned on; an unreachable machine counts as not on. */
+    /** Reads one file on the machine. Only "not there" counts as missing; any other failure is unreadable. */
+    private suspend fun read(m: Machine, path: String, owner: Bot): MachineFile = try {
+        val file = m.readText(path, owner.name)
+        if (file.binary || file.truncated) MachineFile.Unreadable else MachineFile.Text(file.text)
+    } catch (e: CancellationException) { throw e }
+    catch (e: RpcError) { if (e.code == 404) MachineFile.Missing else MachineFile.Unreadable }
+    catch (e: Exception) { MachineFile.Unreadable }
+
+    private suspend fun write(m: Machine, path: String, text: String, owner: Bot): Boolean = try {
+        m.writeText(path, text, owner.name)
+        true
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) { false }
+
+    private fun answer(id: String) = when (status[id]) { Status.ON -> true; Status.OFF -> false; else -> null }
+
+    /** Asks the machine. Both places the switch can be are read; anything short of a clear on is not on. */
     suspend fun load(m: Machine) {
         val owner = m.pulseDefault
         if (owner == null) { status[m.id] = Status.NO_DEFAULT_BOT; return }
-        status[m.id] = try {
-            val file = m.readText(path(owner), owner.name)
-            if (!file.binary && !file.truncated && SuggestionSetting.decode(file.text).enabled) Status.ON else Status.OFF
-        } catch (e: CancellationException) { throw e }
-        catch (e: RpcError) { if (e.code == 404) Status.OFF else Status.UNREACHABLE }
-        catch (e: Exception) { Status.UNREACHABLE }
+        val (canonical, fallback) = SuggestionSetting.paths(home(owner))
+        status[m.id] = when (SuggestionSetting.effective(read(m, canonical, owner), read(m, fallback, owner))) {
+            true -> Status.ON
+            false -> Status.OFF
+            null -> Status.UNREACHABLE
+        }
+    }
+
+    /**
+     * Saves the switch, then asks the machine again: only its answer counts. The usual place is tried
+     * first; the second place is written when the usual one didn't take it or when a second copy already
+     * exists, so the two can't disagree. Returns what to tell the person, if anything.
+     */
+    private suspend fun saveSwitch(m: Machine, owner: Bot, value: Boolean): String? {
+        val (canonical, fallback) = SuggestionSetting.paths(home(owner))
+        val text = SuggestionSetting(value).json
+        val secondExists = read(m, fallback, owner) != MachineFile.Missing
+        var saved = write(m, canonical, text, owner)
+        var secondFailed = false
+        if (SuggestionSetting.alsoWriteSecond(saved, secondExists)) {
+            if (write(m, fallback, text, owner)) saved = true else secondFailed = true
+        }
+        load(m)
+        val problem = SuggestionSetting.saveProblem(value, saved, answer(m.id), m.label)
+        return if (problem == null && !value && secondFailed && secondExists) SuggestionSetting.staleCopy(m.label, fallback) else problem
     }
 
     suspend fun loadAll(machines: List<Machine>) {
@@ -370,9 +406,9 @@ private object SuggestionSetup {
     }
 
     /**
-     * Turns a machine on or off: the switch on the machine, and the one managed routine on its default bot.
-     * Every step is confirmed by the machine or reported; nothing is shown as done on the request alone.
-     * Adding, resuming or pausing a routine asks for fingerprint / face / PIN, like any routine change.
+     * Turns a machine on or off: the publisher on the machine, the switch, and the one managed routine on
+     * its default bot. Every step is confirmed by the machine or reported; nothing is shown as done on the
+     * request alone. Adding, resuming or pausing a routine asks for fingerprint / face / PIN, like any routine change.
      */
     suspend fun set(m: Machine, on: Boolean) {
         val owner = m.pulseDefault ?: return
@@ -380,13 +416,8 @@ private object SuggestionSetup {
         saving.add(m.id)
         try {
             val base = home(owner)
-            var publisher = SuggestionRoutine.Publisher.CURRENT
-            if (on) publisher = try {
-                val file = m.readText(SuggestionRoutine.publisherPath(base), owner.name)
-                if (SuggestionRoutine.publisherIsCurrent(file.text)) SuggestionRoutine.Publisher.CURRENT else SuggestionRoutine.Publisher.OUTDATED
-            } catch (e: CancellationException) { throw e }
-            catch (e: RpcError) { if (e.code == 404) SuggestionRoutine.Publisher.MISSING else SuggestionRoutine.Publisher.UNKNOWN }
-            catch (e: Exception) { SuggestionRoutine.Publisher.UNKNOWN }
+            var plan: SuggestionPublisher.Plan = SuggestionPublisher.Plan.Use("")
+            if (on) plan = SuggestionPublisher.plan(SuggestionPublisher.candidates(base).map { it to read(m, it, owner) }, m.label)
             val listed = listRoutines(m, owner)
             if (on && listed == null) {
                 saveError[m.id] = "Couldn't read the routines on ${m.label}, so nothing was changed. Try again."
@@ -394,24 +425,32 @@ private object SuggestionSetup {
             }
             val all = jobs(listed.orEmpty())
             val problems = mutableListOf<String>()
-            run@ for (step in SuggestionRoutine.steps(on, publisher, all, m.label, base, owner.name)) {
+            // Where the publisher is on the machine, once that is known.
+            var publisher = (plan as? SuggestionPublisher.Plan.Use)?.path.orEmpty()
+            run@ for (step in SuggestionRoutine.steps(on, plan, all, m.label, base, owner.name)) {
                 when (step) {
                     is SuggestionRoutine.Step.Blocked -> { saveError[m.id] = step.why; return }
+                    is SuggestionRoutine.Step.Install -> {
+                        // The first place that takes the file and gives the same file back.
+                        for (path in step.paths) {
+                            if (publisher.isNotEmpty()) break
+                            if (write(m, path, SuggestionPublisher.script, owner) && SuggestionPublisher.isInstalled(read(m, path, owner))) publisher = path
+                        }
+                        if (publisher.isEmpty()) {
+                            saveError[m.id] = SuggestionPublisher.installFailed(m.label, step.paths)
+                            return
+                        }
+                    }
                     is SuggestionRoutine.Step.SaveSwitch -> {
-                        val saved = try { m.writeText(path(owner), SuggestionSetting(step.on).json, owner.name); true }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { false }
-                        load(m)
-                        val answer = when (status[m.id]) { Status.ON -> true; Status.OFF -> false; else -> null }
-                        val problem = SuggestionSetting.saveProblem(step.on, saved, answer, m.label)
+                        val problem = saveSwitch(m, owner, step.on)
                         if (problem != null) {
                             problems += problem
                             // Not confirmed on: don't schedule model work for a machine that may still be off.
                             if (step.on) break@run
                         }
                     }
-                    is SuggestionRoutine.Step.Add -> try {
-                        m.addRoutine(owner, SuggestionRoutine.NAME, SuggestionRoutine.SCHEDULE, SuggestionRoutine.prompt(base, owner.name))
+                    is SuggestionRoutine.Step.Add -> if (publisher.isNotEmpty()) try {
+                        m.addRoutine(owner, SuggestionRoutine.NAME, SuggestionRoutine.SCHEDULE, SuggestionRoutine.prompt(publisher, base, owner.name))
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { problems += SuggestionRoutine.notScheduled(m.label, e.message.orEmpty()) }
                     is SuggestionRoutine.Step.Resume -> {
@@ -451,7 +490,7 @@ private fun SuggestionMachinesScreen() {
     }
     OverlayScreen("Suggestion machines") {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection("Suggest from", footer = "Off by default, and saved on the machine itself. Turning a machine on adds one routine to its default bot, \"${SuggestionRoutine.NAME}\", ${SuggestionRoutine.SCHEDULE}. It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.") {
+            FormSection("Suggest from", footer = "Off by default, and saved on the machine itself. The first time, turning a machine on also saves the publisher script into its default bot's folder; a different file already there is never overwritten. Turning a machine on adds one routine to its default bot, \"${SuggestionRoutine.NAME}\", ${SuggestionRoutine.SCHEDULE}. It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.") {
                 if (machines.isEmpty()) FormRow("Connect a machine first.")
                 for (m in machines) {
                     val state = SuggestionSetup.status[m.id]

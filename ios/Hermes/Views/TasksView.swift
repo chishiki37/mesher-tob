@@ -27,7 +27,6 @@ private final class SuggestionSetup {
     private(set) var routine: [String: RoutineState] = [:]
 
     private func home(_ owner: Bot) -> String { owner.path.isEmpty ? "~/.hermes" : owner.path }
-    private func path(_ owner: Bot) -> String { home(owner) + "/proactive-tasks/" + SuggestionSetting.file }
     private func jobs(_ routines: [Routine]) -> [SuggestionRoutine.Job] {
         routines.map { SuggestionRoutine.Job(id: $0.id, name: $0.name, prompt: $0.prompt, enabled: $0.enabled) }
     }
@@ -47,42 +46,79 @@ private final class SuggestionSetup {
         for m in machines { await loadRoutine(m) }
     }
 
-    /// Asks the machine. No file means it was never turned on; an unreachable machine counts as not on.
+    /// Reads one file on the machine. Only "not there" counts as missing; any other failure is unreadable.
+    private func read(_ m: Machine, _ path: String, _ owner: Bot) async -> MachineFile {
+        do {
+            let file = try await m.readText(path: path, profile: owner.name)
+            return file.binary || file.truncated ? .unreadable : .text(file.text)
+        } catch let e as GatewayClient.RPCError where e.code == 404 {
+            return .missing
+        } catch {
+            return .unreadable
+        }
+    }
+    private func write(_ m: Machine, _ path: String, _ text: String, _ owner: Bot) async -> Bool {
+        do {
+            try await m.writeText(path: path, text: text, profile: owner.name)
+            return true
+        } catch {
+            return false
+        }
+    }
+    private func answer(_ id: String) -> Bool? { status[id] == .on ? true : status[id] == .off ? false : nil }
+
+    /// Asks the machine. Both places the switch can be are read; anything short of a clear on is not on.
     func load(_ m: Machine) async {
         let id = m.id.uuidString
         guard let owner = m.pulseDefault else { status[id] = .noDefaultBot; return }
-        do {
-            let file = try await m.readText(path: path(owner), profile: owner.name)
-            status[id] = !file.binary && !file.truncated && SuggestionSetting.decode(file.text).enabled ? .on : .off
-        } catch let e as GatewayClient.RPCError where e.code == 404 {
-            status[id] = .off
-        } catch {
-            status[id] = .unreachable
+        let paths = SuggestionSetting.paths(home: home(owner))
+        let canonical = await read(m, paths.canonical, owner)
+        let fallback = await read(m, paths.fallback, owner)
+        switch SuggestionSetting.effective(canonical: canonical, fallback: fallback) {
+        case true?: status[id] = .on
+        case false?: status[id] = .off
+        case nil: status[id] = .unreachable
         }
+    }
+    /// Saves the switch, then asks the machine again: only its answer counts. The usual place is tried
+    /// first; the second place is written when the usual one didn't take it or when a second copy already
+    /// exists, so the two can't disagree. Returns what to tell the person, if anything.
+    private func saveSwitch(_ m: Machine, _ owner: Bot, _ value: Bool) async -> String? {
+        let paths = SuggestionSetting.paths(home: home(owner))
+        let text = SuggestionSetting(enabled: value).json
+        let secondExists = await read(m, paths.fallback, owner) != .missing
+        var saved = await write(m, paths.canonical, text, owner)
+        var secondFailed = false
+        if SuggestionSetting.alsoWriteSecond(canonicalSaved: saved, secondExists: secondExists) {
+            if await write(m, paths.fallback, text, owner) { saved = true } else { secondFailed = true }
+        }
+        await load(m)
+        let problem = SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer(m.id.uuidString), machine: m.label)
+        if problem == nil && !value && secondFailed && secondExists {
+            return SuggestionSetting.staleCopy(machine: m.label, path: paths.fallback)
+        }
+        return problem
     }
     func loadAll(_ machines: [Machine]) async {
         for m in machines { await load(m) }
         let known = Set(machines.map { $0.id.uuidString })
         status = status.filter { known.contains($0.key) }
     }
-    /// Turns a machine on or off: the switch on the machine, and the one managed routine on its default bot.
-    /// Every step is confirmed by the machine or reported; nothing is shown as done on the request alone.
-    /// Adding, resuming or pausing a routine asks for Face ID / passcode, like any routine change.
+    /// Turns a machine on or off: the publisher on the machine, the switch, and the one managed routine on
+    /// its default bot. Every step is confirmed by the machine or reported; nothing is shown as done on the
+    /// request alone. Adding, resuming or pausing a routine asks for Face ID / passcode, like any routine change.
     func set(_ m: Machine, on: Bool) async {
         let id = m.id.uuidString
         guard let owner = m.pulseDefault, saving.insert(id).inserted else { return }
         defer { saving.remove(id) }
         let base = home(owner)
-        var publisher = SuggestionRoutine.Publisher.current
+        var plan = SuggestionPublisher.Plan.use("")
         if on {
-            do {
-                let file = try await m.readText(path: SuggestionRoutine.publisherPath(home: base), profile: owner.name)
-                publisher = SuggestionRoutine.publisherIsCurrent(file.text) ? .current : .outdated
-            } catch let e as GatewayClient.RPCError where e.code == 404 {
-                publisher = .missing
-            } catch {
-                publisher = .unknown
+            var found: [(path: String, file: MachineFile)] = []
+            for path in SuggestionPublisher.candidates(home: base) {
+                found.append((path, await read(m, path, owner)))
             }
+            plan = SuggestionPublisher.plan(found, machine: m.label)
         }
         let listed = try? await m.routines(for: owner)
         if on && listed == nil {
@@ -91,26 +127,35 @@ private final class SuggestionSetup {
         }
         let all = jobs(listed ?? [])
         var problems: [String] = []
-        run: for step in SuggestionRoutine.steps(on: on, publisher: publisher, jobs: all, machine: m.label, home: base, profile: owner.name) {
+        // Where the publisher is on the machine, once that is known.
+        var publisher = ""
+        if case .use(let path) = plan { publisher = path }
+        run: for step in SuggestionRoutine.steps(on: on, plan: plan, jobs: all, machine: m.label, home: base, profile: owner.name) {
             switch step {
             case .blocked(let why):
                 saveError[id] = why
                 return
+            case .install(let paths):
+                // The first place that takes the file and gives the same file back.
+                for path in paths where publisher.isEmpty {
+                    guard await write(m, path, SuggestionPublisher.script, owner) else { continue }
+                    if SuggestionPublisher.isInstalled(await read(m, path, owner)) { publisher = path }
+                }
+                if publisher.isEmpty {
+                    saveError[id] = SuggestionPublisher.installFailed(machine: m.label, paths: paths)
+                    return
+                }
             case .saveSwitch(let value):
-                var saved = true
-                do { try await m.writeText(path: path(owner), text: SuggestionSetting(enabled: value).json, profile: owner.name) }
-                catch { saved = false }
-                await load(m)
-                let answer: Bool? = status[id] == .on ? true : status[id] == .off ? false : nil
-                if let problem = SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer, machine: m.label) {
+                if let problem = await saveSwitch(m, owner, value) {
                     problems.append(problem)
                     // Not confirmed on: don't schedule model work for a machine that may still be off.
                     if value { break run }
                 }
             case .add:
+                guard !publisher.isEmpty else { continue }
                 do {
                     try await m.addRoutine(bot: owner, name: SuggestionRoutine.name, schedule: SuggestionRoutine.schedule,
-                                           prompt: SuggestionRoutine.prompt(home: base, profile: owner.name))
+                                           prompt: SuggestionRoutine.prompt(publisher: publisher, home: base, profile: owner.name))
                 } catch {
                     problems.append(SuggestionRoutine.notScheduled(machine: m.label, why: error.localizedDescription))
                 }
@@ -526,7 +571,7 @@ private struct SuggestionMachinesSheet: View {
                 } header: {
                     Text("Suggest from")
                 } footer: {
-                    Text("Off by default, and saved on the machine itself. Turning a machine on adds one routine to its default bot, \"\(SuggestionRoutine.name)\", \(SuggestionRoutine.schedule). It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.")
+                    Text("Off by default, and saved on the machine itself. The first time, turning a machine on also saves the publisher script into its default bot's folder; a different file already there is never overwritten. Turning a machine on adds one routine to its default bot, \"\(SuggestionRoutine.name)\", \(SuggestionRoutine.schedule). It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.")
                 }
                 Section {
                     Text("Suggestions are written on each machine by its bots, with the model set up for that bot. This phone doesn't write them.")

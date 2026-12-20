@@ -558,6 +558,7 @@ class MobileChecks(unittest.TestCase):
             for text in ("Suggestions are off", "Choose machines", "All machines", "Show in this list" if code is ios_view else "Machines shown",
                          "stays off until you turn it on", "Off by default, and saved on the machine itself.",
                          "Turning a machine on adds one routine to its default bot",
+                         "also saves the publisher script into its default bot's folder; a different file already there is never overwritten",
                          "closes publishing first, then pauses that routine.",
                          "It is shown as paused only once the machine lists it that way",
                          "A run already in progress finishes and uses the model, but can't publish.",
@@ -596,10 +597,10 @@ class MobileChecks(unittest.TestCase):
                 self.assertNotIn(call, code)
         # A save only counts once the machine confirms it, and a failed first run says what to do.
         for code in ((ios / "Models/ProactiveTask.swift").read_text(), (android / "model/ProactiveTask.kt").read_text()):
-            for text in ("saveProblem", "run proactive_tasks.py --status on it once to create the folder", "didn't keep the change", "Couldn't confirm the change"):
+            for text in ("saveProblem", "neither place the publisher reads the switch from could be written", "didn't keep the change", "Couldn't confirm the change"):
                 self.assertIn(text, code)
         self.assertIn("SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer", ios_view)
-        self.assertIn("SuggestionSetting.saveProblem(step.on, saved, answer, m.label)", android_view)
+        self.assertIn("SuggestionSetting.saveProblem(value, saved, answer(m.id), m.label)", android_view)
         # Both calls (the switch and "finish this step") are on the setup screen.
         self.assertEqual(ios_view.count("setup.set("), 2)
         self.assertEqual(android_view.count("SuggestionSetup.set("), 2)
@@ -612,7 +613,7 @@ class MobileChecks(unittest.TestCase):
         self.assertIn('Text("Suggestions")', (android / "ui/WorkspaceMenu.kt").read_text())
 
     def test_managed_suggestion_routine_matches_the_publisher(self):
-        import re, subprocess
+        import re
         swift = (ios / "Models/ProactiveTask.swift").read_text()
         kotlin = (android / "model/ProactiveTask.kt").read_text()
         publisher = Path("scripts/proactive_tasks.py").read_text()
@@ -631,24 +632,24 @@ class MobileChecks(unittest.TestCase):
         kotlin_lines, kotlin_body = lines(kotlin)
         self.assertEqual(len(swift_lines), 5)
         self.assertEqual(swift_lines, kotlin_lines)
-        for body, calls in ((swift_body, ("statusCommand(home: home)", "publishCommand(home: home, profile: profile)")),
-                            (kotlin_body, ("statusCommand(home)", "publishCommand(home, profile)"))):
+        for body, calls in ((swift_body, ("statusCommand(publisher: publisher, home: home)", "publishCommand(publisher: publisher, home: home, profile: profile)")),
+                            (kotlin_body, ("statusCommand(publisher, home)", "publishCommand(publisher, home, profile)"))):
             for call in calls:
                 self.assertIn(call, body)
             self.assertNotIn("python3", body)
         self.assertIn("replacing each <...> with one single-quoted shell argument", swift_body)
         # Every path and name goes through the quoting functions.
         for code in (swift, kotlin):
-            self.assertIn('"python3 " + shellPath(publisherPath(', code)
-            self.assertIn('" --home=" + shellPath(home)', code)
+            self.assertIn('"python3 " + shellPath(publisher) + " --home=" + shellPath(home)', code)
             self.assertIn('--source=" + shellQuote(profile)', code)
             self.assertIn("isSafeForCommand(home)", code)
         vectors = json.loads(Path("tests/suggestion_command_vectors.json").read_text())
         for name in ("tests/mobile.swift", "android/app/src/test/java/app/hermes/android/model/ProactiveTaskTest.kt"):
-            self.assertIn("suggestion_command_vectors.json", Path(name).read_text())
+            for shared in ("suggestion_command_vectors.json", "suggestion_setting_vectors.json", "fixtures/proactive_tasks_legacy.py"):
+                self.assertIn(shared, Path(name).read_text())
         # Every flag the routine is told to use is one the publisher accepts.
-        flags = set(re.findall(r"--[a-z-]+", " ".join(v["status"].split("--home=")[1].split("' ")[-1] + " " + v["publish"].split("--id")[1] for v in vectors[:1]))) | {"--home", "--id"}
-        self.assertTrue({"--status", "--id", "--source", "--kind", "--title", "--reason", "--context", "--priority", "--ttl-hours"} <= flags, flags)
+        flags = set(re.findall(r"(?<=\s)--[a-z-]+", vectors[0]["status"] + " " + vectors[0]["publish"]))
+        self.assertEqual(flags, {"--home", "--status", "--id", "--source", "--kind", "--title", "--reason", "--context", "--priority", "--ttl-hours"})
         for flag in flags:
             self.assertIn('"%s"' % flag, publisher)
         # The UI and docs don't present the routine's first step as a gate in front of the model.
@@ -656,17 +657,39 @@ class MobileChecks(unittest.TestCase):
             text = path.read_text()
             self.assertIn("is an instruction to the bot and not a guarantee", text)
             self.assertIn("A run already in progress finishes and uses the model, but can't publish.", text)
-        # The apps look for the publisher where the prompt runs it, and accept only one that honours the switch.
-        self.assertIn('home + "/tools/proactive_tasks.py"', swift)
-        self.assertIn('"$home/tools/proactive_tasks.py"', kotlin)
+
+    def test_apps_provision_the_publisher_without_overwriting_unknown_files(self):
+        import base64, re
+        swift = (ios / "Models/ProactiveTask.swift").read_text()
+        kotlin = (android / "model/ProactiveTask.kt").read_text()
+        publisher = Path("scripts/proactive_tasks.py").read_text()
+        # What each app carries is the repo's publisher, byte for byte. Change the script and this fails
+        # until both copies are regenerated.
         for code in (swift, kotlin):
-            for mark in ("def is_enabled(", "class SuggestionsOff"):
-                self.assertIn('"%s"' % mark, code)
-                self.assertIn(mark, publisher)
-        before = subprocess.run(["git", "--no-optional-locks", "show", "HEAD:scripts/proactive_tasks.py"], capture_output=True, text=True)
-        if before.returncode == 0:
-            # The publisher as committed before the switch existed must count as outdated.
-            self.assertNotIn("def is_enabled(", before.stdout)
+            carried = re.search(r'(?:static let base64|const val BASE64) = "([A-Za-z0-9+/=]+)"', code).group(1)
+            self.assertEqual(base64.b64decode(carried).decode(), publisher)
+            for mark in ('"def is_enabled("', '"class SuggestionsOff"', '"proactive-tasks-settings.json"'):
+                self.assertIn(mark, code)
+        for mark in ("def is_enabled(", "class SuggestionsOff", "proactive-tasks-settings.json"):
+            self.assertIn(mark, publisher)
+            self.assertNotIn(mark, Path("tests/fixtures/proactive_tasks_legacy.py").read_text())
+        # Both look in the same two places, in the same order.
+        self.assertIn('[home + "/tools/" + fileName, home + "/" + fileName]', swift)
+        self.assertIn('listOf("$home/tools/$FILE_NAME", "$home/$FILE_NAME")', kotlin)
+        # The screens write the publisher only as an install step, only the carried copy, and only keep a
+        # place whose read-back matches. They never delete or rename anything on the machine.
+        ios_view = (ios / "Views/TasksView.swift").read_text()
+        android_view = (android / "ui/TasksScreen.kt").read_text()
+        self.assertEqual(ios_view.count("SuggestionPublisher.script"), 1)
+        self.assertEqual(android_view.count("SuggestionPublisher.script"), 1)
+        self.assertIn("guard await write(m, path, SuggestionPublisher.script, owner) else { continue }\n                    if SuggestionPublisher.isInstalled(await read(m, path, owner)) { publisher = path }", ios_view)
+        self.assertIn("if (write(m, path, SuggestionPublisher.script, owner) && SuggestionPublisher.isInstalled(read(m, path, owner))) publisher = path", android_view)
+        for view in (ios_view, android_view):
+            self.assertIn("SuggestionPublisher.installFailed(", view)
+            self.assertIn("SuggestionPublisher.plan(", view)
+        # Turning off never reads, installs or needs the publisher.
+        self.assertIn("if on {\n            var found: [(path: String, file: MachineFile)] = []", ios_view)
+        self.assertIn("if (on) plan = SuggestionPublisher.plan(", android_view)
 
     def test_apps_write_the_switch_the_publisher_reads(self):
         import sys, tempfile
@@ -675,26 +698,34 @@ class MobileChecks(unittest.TestCase):
         swift = (ios / "Models/ProactiveTask.swift").read_text()
         kotlin = (android / "model/ProactiveTask.kt").read_text()
         publisher = Path("scripts/proactive_tasks.py").read_text()
-        # Same file, same place, on both apps and in the publisher.
+        # Same two files, in the same places, on both apps and in the publisher.
         self.assertIn('static let file = "settings.json"', swift)
         self.assertIn('const val FILE = "settings.json"', kotlin)
-        self.assertIn('"proactive-tasks" / "settings.json"', publisher)
-        self.assertIn('"/proactive-tasks/" + SuggestionSetting.file', (ios / "Views/TasksView.swift").read_text())
-        self.assertIn('"/proactive-tasks/" + SuggestionSetting.FILE', (android / "ui/TasksScreen.kt").read_text())
-        templates = []
+        self.assertIn('(home + "/proactive-tasks/" + file, home + "/proactive-tasks-settings.json")', swift)
+        self.assertIn('Pair("$home/proactive-tasks/$FILE", "$home/proactive-tasks-settings.json")', kotlin)
+        self.assertIn('(root / "proactive-tasks" / "settings.json", root / "proactive-tasks-settings.json")', publisher)
+        # The screens read both places every time and save through the one shared rule.
+        ios_view = (ios / "Views/TasksView.swift").read_text()
+        android_view = (android / "ui/TasksScreen.kt").read_text()
+        self.assertIn("SuggestionSetting.effective(canonical: canonical, fallback: fallback)", ios_view)
+        self.assertIn("SuggestionSetting.effective(read(m, canonical, owner), read(m, fallback, owner))", android_view)
+        for view in (ios_view, android_view):
+            self.assertEqual(view.count("SuggestionSetting.alsoWriteSecond("), 1)
+            self.assertEqual(view.count("SuggestionSetting.saveProblem("), 1)
+            self.assertIn("SuggestionSetting.staleCopy(", view)
         self.assertIn('"{\\"version\\":1,\\"enabled\\":\\(enabled)}"', swift)
-        templates.append(lambda on: '{"version":1,"enabled":%s}' % ("true" if on else "false"))
         self.assertIn('"{\\"version\\":1,\\"enabled\\":$enabled}"', kotlin)
+        render = lambda on: '{"version":1,"enabled":%s}' % ("true" if on else "false")
         task = dict(id="a", title="Review", reason="Due", context="Draft", source="default", kind="custom", priority=50, ttl_hours=2)
-        for render in templates:
+        for place in ("proactive-tasks/settings.json", "proactive-tasks-settings.json"):
             with tempfile.TemporaryDirectory() as home:
-                root = Path(home) / "proactive-tasks"
-                root.mkdir()
-                (root / "settings.json").write_text(render(False))
+                target = Path(home) / place
+                target.parent.mkdir(exist_ok=True)
+                target.write_text(render(False))
                 self.assertFalse(is_enabled(home))
                 with self.assertRaises(SuggestionsOff):
                     publish(home, dict(task), 100)
-                (root / "settings.json").write_text(render(True))
+                target.write_text(render(True))
                 self.assertTrue(is_enabled(home))
                 self.assertEqual(len(publish(home, dict(task), 100)), 1)
         # The feed mark the apps look for is the one the publisher writes.

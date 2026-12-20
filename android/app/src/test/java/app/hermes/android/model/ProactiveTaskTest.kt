@@ -43,28 +43,116 @@ class ProactiveTaskTest {
         assertNull(problem(true, true, true))
         assertNull(problem(false, true, false))
         assertNull(problem(true, false, true))
-        assertTrue(problem(true, false, false)!!.contains("proactive_tasks.py --status"))
+        assertTrue(problem(true, false, false)!!.contains("neither place the publisher reads the switch from could be written"))
         assertTrue(problem(true, false, null)!!.contains("Couldn't save this on Mac"))
         assertTrue(problem(true, true, null)!!.contains("Couldn't confirm"))
         assertEquals("Mac didn't keep the change. Try again.", problem(true, true, false))
         assertNotNull(problem(false, false, true))
-        // Retry after the folder exists: the same request now succeeds and the problem clears.
+        // Retry: the same request succeeds and the problem clears.
         assertNull(problem(true, true, true))
     }
 
-    private val prompt = SuggestionRoutine.prompt("~/.hermes", "default")
+    private fun repoFile(path: String) = listOf(".", "..", "../..").map { java.io.File(it, path) }.first { it.exists() }
+    private val tools = "~/.hermes/tools/proactive_tasks.py"
+    private val root = "~/.hermes/proactive_tasks.py"
+    private val bundled = SuggestionPublisher.script
+    private val legacyPublisher = repoFile("tests/fixtures/proactive_tasks_legacy.py").readText()
+    private val prompt = SuggestionRoutine.prompt(tools, "~/.hermes", "default")
     private val ours = SuggestionRoutine.Job("j1", SuggestionRoutine.NAME, prompt, true)
     private val oursPaused = ours.copy(enabled = false)
     private val legacy = SuggestionRoutine.Job("j2", "Morning suggestions", "Publish each via proactive_tasks.py", true)
     private val lookalike = SuggestionRoutine.Job("j3", SuggestionRoutine.NAME, "My own routine", true)
-    private fun steps(on: Boolean, publisher: SuggestionRoutine.Publisher = SuggestionRoutine.Publisher.CURRENT, jobs: List<SuggestionRoutine.Job> = emptyList()) =
-        SuggestionRoutine.steps(on, publisher, jobs, "Mac", "~/.hermes", "default")
+    private fun steps(on: Boolean, plan: SuggestionPublisher.Plan = SuggestionPublisher.Plan.Use(tools), jobs: List<SuggestionRoutine.Job> = emptyList()) =
+        SuggestionRoutine.steps(on, plan, jobs, "Mac", "~/.hermes", "default")
     private fun blocked(steps: List<SuggestionRoutine.Step>, text: String) =
         steps.size == 1 && (steps[0] as? SuggestionRoutine.Step.Blocked)?.why?.contains(text) == true
+    private fun text(value: String) = MachineFile.Text(value)
+    private fun plan(inTools: MachineFile, inRoot: MachineFile) = SuggestionPublisher.plan(listOf(tools to inTools, root to inRoot), "Mac")
+    private fun refused(plan: SuggestionPublisher.Plan, text: String) = (plan as? SuggestionPublisher.Plan.Blocked)?.why?.contains(text) == true
+    private fun install(vararg paths: String) = SuggestionPublisher.Plan.Install(paths.toList())
+
+    /** Pinned to the vectors the real publisher is run against. */
+    @Test fun switchIsReadFromBothPlacesAndFailsClosed() {
+        val vectors = kotlinx.serialization.json.Json.parseToJsonElement(repoFile("tests/suggestion_setting_vectors.json").readText()).jsonObject
+        fun file(value: kotlinx.serialization.json.JsonElement?): MachineFile = when (value) {
+            null, is kotlinx.serialization.json.JsonNull -> MachineFile.Missing
+            is kotlinx.serialization.json.JsonPrimitive -> MachineFile.Text(value.content)
+            else -> MachineFile.Unreadable
+        }
+        val reads = vectors.getValue("read").jsonArray
+        assertTrue(reads.size >= 20)
+        for (vector in reads.map { it.jsonObject }) {
+            val why = vector.getValue("why").jsonPrimitive.content
+            val expected = vector.getValue("app").let { if (it is kotlinx.serialization.json.JsonNull) null else it.jsonPrimitive.content == "true" }
+            val said = SuggestionSetting.effective(file(vector["canonical"]), file(vector["fallback"]))
+            assertEquals(why, expected, said)
+            // Whenever the app would show a machine as on, the publisher agrees; the app never shows on otherwise.
+            if (said == true) assertEquals(why, "true", vector.getValue("publisher").jsonPrimitive.content)
+        }
+        val writes = vectors.getValue("write").jsonArray
+        assertEquals(4, writes.size)
+        for (vector in writes.map { it.jsonObject }) {
+            fun flag(key: String) = vector.getValue(key).jsonPrimitive.content == "true"
+            assertEquals(flag("write_second"), SuggestionSetting.alsoWriteSecond(flag("canonical_saved"), flag("second_exists")))
+        }
+        assertEquals("~/.hermes/proactive-tasks/settings.json" to "~/.hermes/proactive-tasks-settings.json", SuggestionSetting.paths("~/.hermes"))
+        assertTrue(SuggestionSetting.staleCopy("Mac", "/p").contains("Mac is off"))
+    }
+
+    @Test fun bundledPublisherIsTheRepoScript() {
+        assertEquals(repoFile("scripts/proactive_tasks.py").readText(), bundled)
+        assertEquals(listOf(tools, root), SuggestionPublisher.candidates("~/.hermes"))
+        assertEquals("e71fa2190541574b:3", SuggestionPublisher.fingerprint("abc"))
+        assertEquals(SuggestionPublisher.fingerprint("abc"), SuggestionPublisher.fingerprint("abc\r\n \n"))
+    }
+
+    @Test fun publisherOnTheMachineIsClassified() {
+        assertEquals(SuggestionPublisher.Kind.CURRENT, SuggestionPublisher.kind(bundled))
+        assertEquals(SuggestionPublisher.Kind.CURRENT, SuggestionPublisher.kind(bundled.replace("\n", "\r\n") + "\n\n"))
+        assertEquals(SuggestionPublisher.Kind.LEGACY, SuggestionPublisher.kind(legacyPublisher))
+        assertEquals(SuggestionPublisher.Kind.CUSTOM, SuggestionPublisher.kind("$legacyPublisher\n# edited"))
+        assertEquals(SuggestionPublisher.Kind.COMPATIBLE, SuggestionPublisher.kind("$bundled\n# local tweak\n"))
+        assertEquals(SuggestionPublisher.Kind.CUSTOM, SuggestionPublisher.kind(bundled.replace("proactive-tasks-settings.json", "elsewhere.json")))
+        assertEquals(SuggestionPublisher.Kind.CUSTOM, SuggestionPublisher.kind("print('hi')"))
+        assertEquals(SuggestionPublisher.Kind.CUSTOM, SuggestionPublisher.kind(""))
+    }
+
+    @Test fun freshMachineGetsThePublisherAndExistingOnesAreKept() {
+        // Fresh machine: nothing anywhere, so ours goes in. The tools folder first, the profile folder if that fails.
+        assertEquals(install(tools, root), plan(MachineFile.Missing, MachineFile.Missing))
+        // Already there, in either place, ours or a compatible copy: used as it is and never rewritten.
+        assertEquals(SuggestionPublisher.Plan.Use(tools), plan(text(bundled), MachineFile.Missing))
+        assertEquals(SuggestionPublisher.Plan.Use(root), plan(MachineFile.Missing, text(bundled)))
+        assertEquals(SuggestionPublisher.Plan.Use(root), plan(text("custom"), text("$bundled\n# tweak")))
+        // Version mismatch: an unmodified earlier publisher is replaced where it is.
+        assertEquals(install(tools), plan(text(legacyPublisher), MachineFile.Missing))
+        assertEquals(install(root), plan(MachineFile.Missing, text(legacyPublisher)))
+    }
+
+    @Test fun unknownOrUnreadablePublishersAreNeverOverwritten() {
+        assertEquals(install(root), plan(text("custom"), MachineFile.Missing))
+        assertTrue(refused(plan(text("custom"), text("other")), "doesn't recognise"))
+        assertTrue(refused(plan(text("$legacyPublisher\n# edited"), text("other")), "left alone"))
+        assertTrue(refused(plan(MachineFile.Unreadable, MachineFile.Missing), "Couldn't read ~/.hermes/tools/proactive_tasks.py"))
+        assertTrue(refused(plan(MachineFile.Missing, MachineFile.Unreadable), "Couldn't read ~/.hermes/proactive_tasks.py"))
+        assertEquals(SuggestionPublisher.Plan.Use(tools), plan(text(bundled), MachineFile.Unreadable))
+    }
+
+    @Test fun onlyTheSameFileBackCountsAsInstalled() {
+        assertTrue(SuggestionPublisher.isInstalled(text(bundled)))
+        assertTrue(SuggestionPublisher.isInstalled(text(bundled + "\n")))
+        assertFalse(SuggestionPublisher.isInstalled(text(bundled.take(200))))
+        assertFalse(SuggestionPublisher.isInstalled(MachineFile.Missing))
+        assertFalse(SuggestionPublisher.isInstalled(MachineFile.Unreadable))
+        // A partial write leaves an unknown file: the retry puts ours beside it and doesn't trust it.
+        assertEquals(install(root), plan(text(bundled.take(200)), MachineFile.Missing))
+        assertTrue(SuggestionPublisher.installFailed("Mac", listOf(tools, root)).contains("Nothing else was changed"))
+    }
 
     @Test fun managedRoutineIsRecognisedByNameAndMarker() {
         assertTrue(prompt.startsWith(SuggestionRoutine.MARKER))
         assertTrue(prompt.contains("python3 \"\$HOME\"'/.hermes/tools/proactive_tasks.py' --home=\"\$HOME\"'/.hermes' --status"))
+        assertTrue(SuggestionRoutine.prompt(root, "~/.hermes", "default").contains("python3 \"\$HOME\"'/.hermes/proactive_tasks.py' --home="))
         assertTrue(prompt.contains("--source='default'") && prompt.contains("gather nothing, publish nothing"))
         assertEquals(listOf(ours), SuggestionRoutine.managed(listOf(legacy, ours, lookalike)))
         assertTrue(SuggestionRoutine.nameTaken(listOf(lookalike)))
@@ -75,54 +163,51 @@ class ProactiveTaskTest {
     @Test fun pathsAndNamesArePassedAsSingleShellArguments() {
         assertEquals("'it'\\''s'", SuggestionRoutine.shellQuote("it's"))
         assertEquals("\"\$HOME\"", SuggestionRoutine.shellPath("~"))
-        val file = listOf("tests", "../tests", "../../tests").map { java.io.File(it, "suggestion_command_vectors.json") }.first { it.exists() }
-        val vectors = kotlinx.serialization.json.Json.parseToJsonElement(file.readText()).jsonArray
+        val vectors = kotlinx.serialization.json.Json.parseToJsonElement(repoFile("tests/suggestion_command_vectors.json").readText()).jsonArray
         assertTrue(vectors.size >= 7)
         for (vector in vectors) {
             fun real(key: String) = vector.jsonObject.getValue(key).jsonPrimitive.content.replace("{TMP}", "/tmp/x")
-            assertEquals(real("status"), SuggestionRoutine.statusCommand(real("home")))
-            assertEquals(real("publish"), SuggestionRoutine.publishCommand(real("home"), real("profile")))
-            assertEquals(8, SuggestionRoutine.prompt(real("home"), real("profile")).split("\n").size)
+            assertEquals(real("status"), SuggestionRoutine.statusCommand(real("publisher"), real("home")))
+            assertEquals(real("publish"), SuggestionRoutine.publishCommand(real("publisher"), real("home"), real("profile")))
+            assertEquals(8, SuggestionRoutine.prompt(real("publisher"), real("home"), real("profile")).split("\n").size)
+            assertTrue(real("publisher") in SuggestionPublisher.candidates(real("home")))
         }
         assertTrue(SuggestionRoutine.isSafeForCommand("a b'c"))
         for (bad in listOf("", "a\nb", "a\u2028b")) assertFalse(SuggestionRoutine.isSafeForCommand(bad))
     }
 
     @Test fun unsafeNamesRefuseOnButNeverBlockOff() {
-        val on = SuggestionRoutine.Publisher.CURRENT
-        assertTrue(blocked(SuggestionRoutine.steps(true, on, emptyList(), "Mac", "/srv/a\nb", "default"), "can't be passed safely"))
-        assertTrue(blocked(SuggestionRoutine.steps(true, on, emptyList(), "Mac", "~/.hermes", "x\ny"), "can't be passed safely"))
+        assertTrue(blocked(SuggestionRoutine.steps(true, install(root), emptyList(), "Mac", "/srv/a\nb", "default"), "can't be passed safely"))
+        assertTrue(blocked(SuggestionRoutine.steps(true, SuggestionPublisher.Plan.Use(tools), emptyList(), "Mac", "~/.hermes", "x\ny"), "can't be passed safely"))
         assertEquals(listOf(SuggestionRoutine.Step.SaveSwitch(false), SuggestionRoutine.Step.Pause("j1")),
-            SuggestionRoutine.steps(false, on, listOf(ours), "Mac", "/srv/a\nb", "x\ny"))
+            SuggestionRoutine.steps(false, SuggestionPublisher.Plan.Use(""), listOf(ours), "Mac", "/srv/a\nb", "x\ny"))
     }
 
-    @Test fun turningOnSavesTheSwitchThenSchedulesOnce() {
+    @Test fun turningOnInstallsThenSavesTheSwitchThenSchedulesOnce() {
         val save = SuggestionRoutine.Step.SaveSwitch(true)
+        // Fresh machine: the publisher goes in first, then the switch, then the routine.
+        assertEquals(listOf(SuggestionRoutine.Step.Install(listOf(tools, root)), save, SuggestionRoutine.Step.Add), steps(true, install(tools, root)))
+        assertEquals(listOf(SuggestionRoutine.Step.Install(listOf(root)), save, SuggestionRoutine.Step.Resume("j1")), steps(true, install(root), listOf(oursPaused)))
         assertEquals(listOf(save, SuggestionRoutine.Step.Add), steps(true))
         assertEquals(listOf(save, SuggestionRoutine.Step.Add), steps(true, jobs = listOf(legacy)))
         // After a restart the same listing gives the same answer: nothing is added twice.
-        assertEquals(listOf(save), steps(true, jobs = listOf(ours, legacy)))
+        assertEquals(listOf(save), steps(true, SuggestionPublisher.Plan.Use(root), listOf(ours, legacy)))
         assertEquals(listOf(save, SuggestionRoutine.Step.Resume("j1")), steps(true, jobs = listOf(oursPaused)))
     }
 
-    @Test fun turningOnIsRefusedWithoutACurrentPublisher() {
-        assertTrue(blocked(steps(true, SuggestionRoutine.Publisher.MISSING), "Copy scripts/proactive_tasks.py to ~/.hermes/tools/proactive_tasks.py"))
-        assertTrue(blocked(steps(true, SuggestionRoutine.Publisher.OUTDATED, listOf(ours)), "older copy that ignores the switch"))
-        assertTrue(blocked(steps(true, SuggestionRoutine.Publisher.UNKNOWN), "nothing was changed"))
-        assertTrue(blocked(steps(true, jobs = listOf(lookalike)), "didn't create"))
+    @Test fun turningOnIsRefusedWhenThePublisherCannotBeResolved() {
+        assertTrue(blocked(steps(true, SuggestionPublisher.Plan.Blocked("left alone")), "left alone"))
+        // Nothing is installed when the reserved routine name is someone else's.
+        assertTrue(blocked(steps(true, install(root), listOf(lookalike)), "didn't create"))
     }
 
     @Test fun turningOffClosesPublishingThenPausesOnlyTheManagedRoutine() {
         val save = SuggestionRoutine.Step.SaveSwitch(false)
-        assertEquals(listOf(save, SuggestionRoutine.Step.Pause("j1")), steps(false, jobs = listOf(legacy, ours, lookalike)))
-        assertEquals(listOf(save), steps(false, SuggestionRoutine.Publisher.MISSING, listOf(oursPaused, legacy)))
+        // Off never installs and is never refused, whatever state the publisher is in.
+        assertEquals(listOf(save, SuggestionRoutine.Step.Pause("j1")), steps(false, SuggestionPublisher.Plan.Blocked("left alone"), listOf(legacy, ours, lookalike)))
+        assertEquals(listOf(save), steps(false, install(tools, root), listOf(oursPaused, legacy)))
         assertEquals(listOf(save), steps(false))
         assertTrue(SuggestionRoutine.stillScheduled("Scout", "Not confirmed.").contains("still scheduled and will use Scout's model"))
-    }
-
-    @Test fun publisherVersionIsChecked() {
-        assertTrue(SuggestionRoutine.publisherIsCurrent("class SuggestionsOff(Exception):\ndef is_enabled(home):"))
-        assertFalse(SuggestionRoutine.publisherIsCurrent("def publish(home, task):"))
     }
 
     @Test fun olderPublishersAreRecognised() {

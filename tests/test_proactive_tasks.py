@@ -161,6 +161,49 @@ class MachineSwitchTest(unittest.TestCase):
         self.assertTrue((self.a / "proactive-tasks").is_dir())
         self.assertFalse((self.a / "proactive-tasks" / "settings.json").exists())
 
+    def test_a_fresh_machine_can_be_on_from_the_second_place_alone(self):
+        other = self.a / "proactive-tasks-settings.json"
+        self.a.mkdir()
+        other.write_text(ON)
+        self.assertTrue(is_enabled(self.a))
+        self.assertEqual([t["id"] for t in publish(self.a, task("a"), 100)], ["a"])
+        # Publishing made the folder but no settings file there: the choice is unchanged.
+        self.assertTrue((self.a / "proactive-tasks").is_dir())
+        self.assertTrue(is_enabled(self.a))
+        other.write_text(OFF)
+        with self.assertRaises(SuggestionsOff):
+            publish(self.a, task("b"), 200)
+
+    def test_an_off_in_either_place_beats_an_on_in_the_other(self):
+        other = self.a / "proactive-tasks-settings.json"
+        self.a.mkdir()
+        other.write_text(ON)
+        for first in (OFF, "", "not json", '{"version":2,"enabled":true}'):
+            switch(self.a, first)
+            self.assertFalse(is_enabled(self.a), first)
+            with self.assertRaises(SuggestionsOff):
+                publish(self.a, task("c"), 300)
+        # And the other way round: a stale copy that says off is not overridden by the usual file.
+        switch(self.a, ON)
+        other.write_text(OFF)
+        self.assertFalse(is_enabled(self.a))
+        other.write_text(ON)
+        self.assertTrue(is_enabled(self.a))
+
+    def test_neither_settings_file_ever_means_on_by_accident(self):
+        self.a.mkdir()
+        other = self.a / "proactive-tasks-settings.json"
+        for text in ("", "not json", "[]", "null", '{"enabled":true}', '{"version":1,"enabled":1}', OFF):
+            other.write_text(text)
+            self.assertFalse(is_enabled(self.a), text)
+        os.remove(other)
+        self.assertFalse(is_enabled(self.a))
+        # A settings path that can't be read as a file is not an on either, even beside a copy that says on.
+        (self.a / "proactive-tasks" / "settings.json").mkdir(parents=True)
+        other.write_text(ON)
+        self.assertFalse(is_enabled(self.a))
+        self.assertEqual(cli(self.a, "--status").stdout.strip(), "off")
+
     def test_first_run_without_the_folder_fails_then_retries(self):
         # A write call that does not create folders (the machine's file API may behave this way).
         def app_write(home, text):
@@ -209,8 +252,8 @@ def shell_path(path):
     return shell_quote(path)
 
 
-def routine_commands(home, profile):
-    tool = "python3 " + shell_path(home + "/tools/proactive_tasks.py") + " --home=" + shell_path(home)
+def routine_commands(publisher, home, profile):
+    tool = "python3 " + shell_path(publisher) + " --home=" + shell_path(home)
     return (tool + " --status",
             tool + " --id <stable-event-id> --source=" + shell_quote(profile) + " --kind <email|meeting|reminder|document|goal|custom>"
             " --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48")
@@ -238,7 +281,12 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
         self.cwd.mkdir()
         self.user_home.mkdir()
         self.vectors = json.loads(VECTORS.read_text())
-        self.copy = lambda home: (os.makedirs(home / "tools", exist_ok=True), shutil.copy(SCRIPT, home / "tools" / "proactive_tasks.py"))
+        def copy(v):
+            # Put the publisher where this vector's commands run it from.
+            target = self.folder(v["publisher"])
+            os.makedirs(target.parent, exist_ok=True)
+            shutil.copy(SCRIPT, target)
+        self.copy = copy
 
     def real(self, text):
         return text.replace("{TMP}", str(self.tmp))
@@ -260,7 +308,9 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
     def test_vectors_follow_the_quoting_rule(self):
         self.assertGreaterEqual(len(self.vectors), 7)
         for v in self.vectors:
-            self.assertEqual((v["status"], v["publish"]), routine_commands(v["home"], v["profile"]), v["home"])
+            self.assertEqual((v["status"], v["publish"]), routine_commands(v["publisher"], v["home"], v["profile"]), v["home"])
+            self.assertIn(v["publisher"], (v["home"] + "/tools/proactive_tasks.py", v["home"] + "/proactive_tasks.py"))
+        self.assertEqual({v["publisher"].endswith("/tools/proactive_tasks.py") for v in self.vectors}, {True, False})
         text = " ".join(v["home"] + v["profile"] for v in self.vectors)
         for hostile in (" ", "'", '"', ";", "$(", "`", "&", "|", "*", "?", "<", ">", "\\", "~/"):
             self.assertIn(hostile, text)
@@ -269,7 +319,7 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
     def test_status_command_reaches_the_right_folder_and_runs_nothing_else(self):
         for v in self.vectors:
             home = self.folder(v["home"])
-            self.copy(home)
+            self.copy(v)
             off = self.sh(self.real(v["status"]))
             self.assertEqual((off.stdout.strip(), off.returncode), ("off", 3), off.stderr)
             switch(home, ON)
@@ -280,7 +330,7 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
     def test_publish_command_keeps_every_value_as_one_argument(self):
         for v in self.vectors:
             home = self.folder(v["home"])
-            self.copy(home)
+            self.copy(v)
             command = self.real(v["publish"])
             for slot, value in NASTY.items():
                 self.assertEqual(command.count(slot), 1, slot)
@@ -302,8 +352,8 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
     def test_on_off_restart_and_two_machines(self):
         a, b = self.vectors[1], self.vectors[3]
         home_a, home_b = self.folder(a["home"]), self.folder(b["home"])
-        self.copy(home_a)
-        self.copy(home_b)
+        self.copy(a)
+        self.copy(b)
         def publish(v, id):
             command = self.real(v["publish"])
             for slot, value in dict(NASTY, **{"<stable-event-id>": id}).items():
@@ -331,6 +381,334 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
         self.assertEqual(publish(b, "evt-9"), 0)
         self.assertEqual(self.sh(self.real(a["status"])).returncode, 3)
         self.assert_nothing_else_ran()
+
+
+def app_source(name):
+    root = Path(__file__).resolve().parents[1]
+    return (root / ("ios/Hermes/Models/ProactiveTask.swift" if name == "swift" else
+                    "android/app/src/main/java/app/hermes/android/model/ProactiveTask.kt")).read_text()
+
+
+def bundled_publisher(name):
+    """The publisher exactly as an app carries it."""
+    import base64, re
+    return base64.b64decode(re.search(r'(?:static let base64|const val BASE64) = "([A-Za-z0-9+/=]+)"', app_source(name)).group(1)).decode()
+
+
+def normalized(text):
+    return text.replace("\r\n", "\n").rstrip(" \t\n\r")
+
+
+def fingerprint(text):
+    data, h = normalized(text).encode(), 0xcbf29ce484222325
+    for byte in data:
+        h = ((h ^ byte) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return format(h, "x") + ":" + str(len(data))
+
+
+class Machine:
+    """A machine as the apps reach it: a profile folder, a write call that never creates folders (the
+    behaviour that can't be assumed away), and the real publisher. Writes can be made to fail."""
+
+    def __init__(self, home):
+        self.home = Path(home)
+        self.home.mkdir(parents=True)
+        self.failing = set()
+        self.settings = (self.home / "proactive-tasks" / "settings.json", self.home / "proactive-tasks-settings.json")
+
+    def write(self, path, text):
+        path = Path(path)
+        if path in self.failing or not path.parent.is_dir() or path.is_dir():
+            return False
+        path.write_text(text)
+        return True
+
+    def read(self, path):
+        """None: missing. False: unreadable. Otherwise the text."""
+        path = Path(path)
+        if not path.exists():
+            return None
+        return False if path.is_dir() else path.read_text()
+
+    def says(self):
+        """What an app concludes (SuggestionSetting.effective): True, False, or None for can't tell."""
+        saw_on = unread = False
+        for path in self.settings:
+            got = self.read(path)
+            if got is None:
+                continue
+            if got is False:
+                unread = True
+            elif got == ON:
+                saw_on = True
+            else:
+                return False
+        return None if unread else saw_on
+
+    def app_save(self, wanted):
+        """The apps' save rule, from the shared write vectors: usual place first, the second place when
+        the usual one didn't take it or a second copy exists. Returns what the machine then says."""
+        text = ON if wanted else OFF
+        second_exists = self.read(self.settings[1]) is not None
+        saved = self.write(self.settings[0], text)
+        rule = {(v["canonical_saved"], v["second_exists"]): v["write_second"] for v in json.loads(SETTING_VECTORS.read_text())["write"]}
+        if rule[(saved, second_exists)]:
+            self.write(self.settings[1], text)
+        return self.says()
+
+    def publisher_says(self):
+        return cli(self.home, "--status").stdout.strip() == "on"
+
+    def can_publish(self, id):
+        return cli(self.home, id=id).returncode == 0
+
+
+SETTING_VECTORS = Path(__file__).resolve().parent / "suggestion_setting_vectors.json"
+
+
+class SettingVectorsTest(unittest.TestCase):
+    """The shared read vectors (the Swift and Kotlin tests pin SuggestionSetting.effective to them), put on
+    disk and answered by the real publisher."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vectors = json.loads(SETTING_VECTORS.read_text())
+
+    def place(self, path, value):
+        if value is None:
+            return
+        if isinstance(value, dict):
+            path.mkdir(parents=True)      # there, but not readable as a file
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value)
+
+    def test_publisher_agrees_with_every_vector_and_fails_closed(self):
+        self.assertGreaterEqual(len(self.vectors["read"]), 20)
+        for i, v in enumerate(self.vectors["read"]):
+            m = Machine(Path(self.temp.name) / str(i))
+            self.place(m.settings[0], v["canonical"])
+            self.place(m.settings[1], v["fallback"])
+            self.assertEqual(is_enabled(m.home), v["publisher"], v["why"])
+            self.assertEqual(m.publisher_says(), v["publisher"], v["why"])
+            self.assertEqual(m.can_publish("x"), v["publisher"], v["why"])
+            # The simulator used below reads the way the vectors say the apps do.
+            self.assertEqual(m.says(), v["app"], v["why"])
+            # The apps show on only when the publisher would publish, and the publisher never publishes
+            # when the apps would show anything else.
+            self.assertEqual(v["app"] is True, v["publisher"], v["why"])
+
+    def test_nothing_but_explicit_agreement_is_on(self):
+        on = [v for v in self.vectors["read"] if v["publisher"]]
+        self.assertEqual(sorted(((v["canonical"], v["fallback"]) for v in on), key=str), sorted([(ON, None), (None, ON), (ON, ON)], key=str))
+
+
+class MachineSetupScenariosTest(unittest.TestCase):
+    """Turning machines on and off the way the apps do, against the real publisher."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.m = Machine(Path(self.temp.name) / "home")
+
+    def assert_off(self, id):
+        self.assertFalse(self.m.publisher_says())
+        self.assertFalse(self.m.can_publish(id))
+
+    def test_fresh_machine_then_opt_out_leaves_no_copy_saying_on(self):
+        m = self.m
+        # No folder yet: the usual place can't take the switch, the second one does.
+        self.assertIs(m.app_save(True), True)
+        self.assertFalse(m.settings[0].exists())
+        self.assertTrue(m.publisher_says() and m.can_publish("first"))
+        # Publishing made the folder. Opt-out now lands in both places.
+        self.assertIs(m.app_save(False), False)
+        self.assertEqual((m.read(m.settings[0]), m.read(m.settings[1])), (OFF, OFF))
+        self.assert_off("second")
+        # Losing either copy afterwards still leaves the machine off.
+        os.remove(m.settings[0])
+        self.assert_off("third")
+
+    def test_opt_out_survives_a_failed_second_write(self):
+        m = self.m
+        m.app_save(True)
+        m.can_publish("first")
+        m.failing = {m.settings[1]}
+        # The second copy still says on, but the usual one now says off: off wins.
+        self.assertIs(m.app_save(False), False)
+        self.assertEqual(m.read(m.settings[1]), ON)
+        self.assert_off("second")
+        # Retry once the write works: no copy says on any more.
+        m.failing = set()
+        self.assertIs(m.app_save(False), False)
+        self.assertEqual((m.read(m.settings[0]), m.read(m.settings[1])), (OFF, OFF))
+
+    def test_opt_out_when_only_the_second_place_can_be_written(self):
+        m = self.m
+        m.app_save(True)
+        m.can_publish("first")
+        m.failing = {m.settings[0]}
+        self.assertIs(m.app_save(False), False)
+        self.assert_off("second")
+
+    def test_opt_out_that_cannot_be_written_anywhere_is_not_reported_as_off(self):
+        m = self.m
+        m.app_save(True)
+        m.failing = set(m.settings)
+        self.assertIs(m.app_save(False), True)      # still on, and the apps say so
+        self.assertTrue(m.publisher_says())
+
+    def test_turning_on_over_a_stale_off_copy_needs_both_writes(self):
+        m = self.m
+        m.write(m.settings[1], OFF)
+        (m.home / "proactive-tasks").mkdir()
+        m.failing = {m.settings[1]}
+        # Partial write: the usual place says on, the stale copy still says off. Not on.
+        self.assertIs(m.app_save(True), False)
+        self.assert_off("x")
+        m.failing = set()
+        self.assertIs(m.app_save(True), True)
+        self.assertTrue(m.publisher_says() and m.can_publish("y"))
+
+    def test_conflicting_and_malformed_copies_are_off_until_saved_again(self):
+        m = self.m
+        (m.home / "proactive-tasks").mkdir()
+        for first, second in ((ON, OFF), (OFF, ON), ("{broken", ON), (ON, "{broken"), ("", "")):
+            m.write(m.settings[0], first)
+            m.write(m.settings[1], second)
+            self.assertIs(m.says(), False, (first, second))
+            self.assert_off("x")
+            self.assertIs(m.app_save(True), True)
+            self.assertTrue(m.publisher_says())
+            self.assertIs(m.app_save(False), False)
+            self.assert_off("y")
+
+    def test_a_settings_path_that_cannot_be_read_is_never_on(self):
+        m = self.m
+        m.settings[0].mkdir(parents=True)           # the usual path exists but isn't a readable file
+        self.assertIsNone(m.app_save(True))         # the apps can't confirm, so they don't show on
+        self.assertEqual(m.read(m.settings[1]), ON)
+        self.assert_off("x")
+        # Turning off still works and is definite.
+        self.assertIs(m.app_save(False), False)
+        self.assert_off("y")
+
+    def test_two_machines_keep_their_own_choice(self):
+        a, b = self.m, Machine(Path(self.temp.name) / "other")
+        a.app_save(True)
+        self.assertTrue(a.publisher_says())
+        self.assertFalse(b.publisher_says())
+        b.app_save(True)
+        a.app_save(False)
+        self.assertTrue(b.publisher_says() and b.can_publish("b1"))
+        self.assertFalse(a.publisher_says())
+
+
+class PublisherProvisioningTest(unittest.TestCase):
+    """Putting the publisher on a machine the way the apps do: the copy each app carries, written through a
+    call that doesn't create folders, then run with the exact commands the routine carries."""
+
+    LEGACY = Path(__file__).resolve().parent / "fixtures" / "proactive_tasks_legacy.py"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.m = Machine(Path(self.temp.name) / "home")
+        self.tools = self.m.home / "tools" / "proactive_tasks.py"
+        self.root = self.m.home / "proactive_tasks.py"
+        self.bundled = bundled_publisher("swift")
+
+    def installed(self, path):
+        got = self.m.read(path)
+        return isinstance(got, str) and normalized(got) == normalized(self.bundled)
+
+    def install(self, paths):
+        """SuggestionRoutine.Step.install: the first place that takes the file and gives the same file back."""
+        for path in paths:
+            if self.m.write(path, self.bundled) and self.installed(path):
+                return path
+        return None
+
+    def run_routine(self, publisher, id):
+        status, publish = routine_commands(str(publisher), str(self.m.home), "default")
+        env = dict(os.environ, HOME=str(self.m.home))
+        first = subprocess.run(["/bin/sh", "-c", status], env=env, capture_output=True, text=True)
+        for slot, value in dict(NASTY, **{"<stable-event-id>": id}).items():
+            publish = publish.replace(slot, shell_quote(value))
+        second = subprocess.run(["/bin/sh", "-c", publish], env=env, capture_output=True, text=True)
+        return first.stdout.strip(), second.returncode
+
+    def test_both_apps_carry_exactly_the_repo_publisher(self):
+        repo = Path(SCRIPT).read_text()
+        self.assertEqual(bundled_publisher("swift"), repo)
+        self.assertEqual(bundled_publisher("kotlin"), repo)
+
+    def test_known_legacy_fingerprints_are_the_real_earlier_publishers(self):
+        import re
+        legacy = self.LEGACY.read_text()
+        for name in ("swift", "kotlin"):
+            source = app_source(name)
+            known = set(re.findall(r'"([0-9a-f]{12,16}:\d+)"', source.split("legacyFingerprints")[1].split("\n")[0]))
+            self.assertEqual(len(known), 2, name)
+            self.assertIn(fingerprint(legacy), known)
+            self.assertNotIn(fingerprint(self.bundled), known)
+        self.assertEqual(fingerprint("abc"), "e71fa2190541574b:3")
+        for commit in ("7368000", "95317fd"):
+            shown = subprocess.run(["git", "--no-optional-locks", "show", commit + ":scripts/proactive_tasks.py"], capture_output=True, text=True)
+            if shown.returncode == 0:
+                self.assertIn(fingerprint(shown.stdout), known, commit)
+
+    def test_fresh_machine_falls_back_to_the_profile_folder_and_works(self):
+        # No tools folder, no settings folder: nothing was ever set up here.
+        self.assertEqual(self.install([self.tools, self.root]), self.root)
+        self.assertFalse(self.tools.exists())
+        self.assertEqual(self.run_routine(self.root, "a"), ("off", 3))
+        self.assertIs(self.m.app_save(True), True)
+        self.assertEqual(self.run_routine(self.root, "b"), ("on", 0))
+        # Opt-out after a fallback install and a fallback switch.
+        self.assertIs(self.m.app_save(False), False)
+        self.assertEqual(self.run_routine(self.root, "c"), ("off", 3))
+        feed = json.loads((self.m.home / "proactive-tasks" / "feed.json").read_text())
+        self.assertEqual([t["id"] for t in feed["tasks"]], ["b"])
+
+    def test_tools_folder_is_used_when_it_exists(self):
+        self.tools.parent.mkdir()
+        self.assertEqual(self.install([self.tools, self.root]), self.tools)
+        self.assertFalse(self.root.exists())
+        self.m.app_save(True)
+        self.assertEqual(self.run_routine(self.tools, "a"), ("on", 0))
+
+    def test_failed_install_changes_nothing_and_a_retry_succeeds(self):
+        self.m.failing = {self.tools, self.root}
+        self.assertIsNone(self.install([self.tools, self.root]))
+        self.assertEqual(sorted(p.name for p in self.m.home.iterdir()), [])
+        self.m.failing = set()
+        self.assertEqual(self.install([self.tools, self.root]), self.root)
+
+    def test_partial_write_is_not_accepted_as_installed(self):
+        self.m.write(self.root, self.bundled[:200])
+        self.assertFalse(self.installed(self.root))
+        broken = subprocess.run([sys.executable, str(self.root), "--home", str(self.m.home), "--status"], capture_output=True, text=True)
+        self.assertNotEqual(broken.stdout.strip(), "on")
+        # Writing the whole file again makes it right.
+        self.assertEqual(self.install([self.root]), self.root)
+        self.assertEqual(self.run_routine(self.root, "a")[0], "off")
+
+    def test_legacy_publisher_ignores_opt_out_until_it_is_replaced(self):
+        import shutil
+        self.tools.parent.mkdir()
+        shutil.copy(self.LEGACY, self.tools)
+        self.m.app_save(False)
+        # Version mismatch, shown for real: the earlier publisher has no --status and publishes while off.
+        self.assertEqual(self.run_routine(self.tools, "leak"), ("", 0))
+        self.assertEqual(len(json.loads((self.m.home / "proactive-tasks" / "feed.json").read_text())["tasks"]), 1)
+        # The apps recognise it as theirs and replace it in place.
+        self.assertEqual(self.install([self.tools]), self.tools)
+        self.assertEqual(self.run_routine(self.tools, "after"), ("off", 3))
+        self.assertEqual(len(json.loads((self.m.home / "proactive-tasks" / "feed.json").read_text())["tasks"]), 1)
+        self.m.app_save(True)
+        self.assertEqual(self.run_routine(self.tools, "now"), ("on", 0))
 
 
 if __name__ == "__main__":

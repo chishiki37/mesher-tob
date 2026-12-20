@@ -21,13 +21,30 @@ class SuggestionsOff(Exception):
     """Suggestions are off for this machine, so nothing was published."""
 
 
-def is_enabled(home):
-    """The machine's switch: <home>/proactive-tasks/settings.json. Missing or unreadable means off."""
+def _switch(path):
+    """What one settings file says: True, False, or None when the file isn't there."""
     try:
-        doc = json.loads((Path(home).expanduser() / "proactive-tasks" / "settings.json").read_text())
-    except (OSError, ValueError):
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    try:
+        doc = json.loads(text)
+    except ValueError:
         return False
     return isinstance(doc, dict) and doc.get("version") == 1 and doc.get("enabled") is True
+
+
+def is_enabled(home):
+    """The machine's switch. It is kept at <home>/proactive-tasks/settings.json; the apps save a second copy
+    at <home>/proactive-tasks-settings.json when that folder can't be made yet. Suggestions are on only when
+    at least one of the two exists and every one that exists says on. A copy that says off, is malformed or
+    can't be read turns them off, so a stale copy can never undo turning a machine off."""
+    root = Path(home).expanduser()
+    answers = [_switch(path) for path in (root / "proactive-tasks" / "settings.json", root / "proactive-tasks-settings.json")]
+    found = [answer for answer in answers if answer is not None]
+    return bool(found) and all(found)
 
 
 def atomic_json(path, value):

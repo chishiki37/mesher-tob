@@ -184,19 +184,85 @@ precondition(!SuggestionSetting.feedHonoursSwitch("{\"version\":1,\"tasks\":[]}"
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: true, machineSays: true, machine: "Mac") == nil)
 precondition(SuggestionSetting.saveProblem(wanted: false, saved: true, machineSays: false, machine: "Mac") == nil)
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: false, machineSays: true, machine: "Mac") == nil)
-precondition(SuggestionSetting.saveProblem(wanted: true, saved: false, machineSays: false, machine: "Mac")!.contains("proactive_tasks.py --status"))
+precondition(SuggestionSetting.saveProblem(wanted: true, saved: false, machineSays: false, machine: "Mac")!.contains("neither place the publisher reads the switch from could be written"))
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: false, machineSays: nil, machine: "Mac")!.contains("Couldn't save this on Mac"))
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: true, machineSays: nil, machine: "Mac")!.contains("Couldn't confirm"))
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: true, machineSays: false, machine: "Mac") == "Mac didn't keep the change. Try again.")
 precondition(SuggestionSetting.saveProblem(wanted: false, saved: false, machineSays: true, machine: "Mac") != nil)
-// Retry after the folder exists: the same request now succeeds and the problem clears.
+// Retry: the same request succeeds and the problem clears.
 precondition(SuggestionSetting.saveProblem(wanted: true, saved: true, machineSays: true, machine: "Mac") == nil)
+
+// Reading the switch from its two places, pinned to the vectors the real publisher is run against.
+let settingVectors = try! JSONSerialization.jsonObject(with: FileManager.default.contents(atPath: "tests/suggestion_setting_vectors.json")!) as! [String: [[String: Any]]]
+func machineFile(_ value: Any?) -> MachineFile {
+    if let text = value as? String { return .text(text) }
+    if value is [String: Any] { return .unreadable }
+    return .missing
+}
+precondition(settingVectors["read"]!.count >= 20 && settingVectors["write"]!.count == 4)
+for vector in settingVectors["read"]! {
+    let said = SuggestionSetting.effective(canonical: machineFile(vector["canonical"]), fallback: machineFile(vector["fallback"]))
+    precondition(said == (vector["app"] as? Bool), vector["why"] as! String)
+    // Whenever the app would show a machine as on, the publisher agrees; the app never shows on otherwise.
+    precondition(said != true || (vector["publisher"] as! Bool), vector["why"] as! String)
+}
+for vector in settingVectors["write"]! {
+    precondition(SuggestionSetting.alsoWriteSecond(canonicalSaved: vector["canonical_saved"] as! Bool, secondExists: vector["second_exists"] as! Bool) == (vector["write_second"] as! Bool))
+}
+precondition(SuggestionSetting.paths(home: "~/.hermes").canonical == "~/.hermes/proactive-tasks/settings.json" && SuggestionSetting.paths(home: "~/.hermes").fallback == "~/.hermes/proactive-tasks-settings.json")
+precondition(SuggestionSetting.staleCopy(machine: "Mac", path: "/p").contains("Mac is off"))
+
+// The publisher: what is on the machine decides between using it, installing ours, and leaving it alone.
+let bundledPublisher = SuggestionPublisher.script
+let toolsPath = "~/.hermes/tools/proactive_tasks.py"
+let rootPath = "~/.hermes/proactive_tasks.py"
+let legacyPublisher = String(decoding: FileManager.default.contents(atPath: "tests/fixtures/proactive_tasks_legacy.py")!, as: UTF8.self)
+precondition(bundledPublisher.hasPrefix("#!/usr/bin/env python3") && bundledPublisher.contains("def is_enabled(") && bundledPublisher.contains("proactive-tasks-settings.json"))
+precondition(bundledPublisher == String(decoding: FileManager.default.contents(atPath: "scripts/proactive_tasks.py")!, as: UTF8.self))
+precondition(SuggestionPublisher.candidates(home: "~/.hermes") == [toolsPath, rootPath])
+precondition(SuggestionPublisher.fingerprint("abc") == "e71fa2190541574b:3" && SuggestionPublisher.fingerprint("abc\r\n \n") == SuggestionPublisher.fingerprint("abc"))
+precondition(SuggestionPublisher.kind(bundledPublisher) == .current)
+precondition(SuggestionPublisher.kind(bundledPublisher.replacingOccurrences(of: "\n", with: "\r\n") + "\n\n") == .current)
+precondition(SuggestionPublisher.kind(legacyPublisher) == .legacy && SuggestionPublisher.kind(legacyPublisher + "\n# edited") == .custom)
+precondition(SuggestionPublisher.kind(bundledPublisher + "\n# local tweak\n") == .compatible)
+precondition(SuggestionPublisher.kind(bundledPublisher.replacingOccurrences(of: "proactive-tasks-settings.json", with: "elsewhere.json")) == .custom)
+precondition(SuggestionPublisher.kind("print('hi')") == .custom && SuggestionPublisher.kind("") == .custom)
+func publisherPlan(_ tools: MachineFile, _ root: MachineFile) -> SuggestionPublisher.Plan {
+    SuggestionPublisher.plan([(path: toolsPath, file: tools), (path: rootPath, file: root)], machine: "Mac")
+}
+func planBlocked(_ plan: SuggestionPublisher.Plan, _ text: String) -> Bool {
+    if case .blocked(let why) = plan { return why.contains(text) }
+    return false
+}
+// Fresh machine: nothing anywhere, so ours goes in. The tools folder first, the profile folder if that fails.
+precondition(publisherPlan(.missing, .missing) == .install([toolsPath, rootPath]))
+// Already there, in either place, ours or a compatible copy: used as it is and never rewritten.
+precondition(publisherPlan(.text(bundledPublisher), .missing) == .use(toolsPath))
+precondition(publisherPlan(.missing, .text(bundledPublisher)) == .use(rootPath))
+precondition(publisherPlan(.text("custom"), .text(bundledPublisher + "\n# tweak")) == .use(rootPath))
+// Version mismatch: an unmodified earlier publisher is replaced where it is.
+precondition(publisherPlan(.text(legacyPublisher), .missing) == .install([toolsPath]))
+precondition(publisherPlan(.missing, .text(legacyPublisher)) == .install([rootPath]))
+// A file we don't recognise is never overwritten: ours goes beside it if there is room, otherwise it is refused.
+precondition(publisherPlan(.text("custom"), .missing) == .install([rootPath]))
+precondition(planBlocked(publisherPlan(.text("custom"), .text("other")), "doesn't recognise"))
+precondition(planBlocked(publisherPlan(.text(legacyPublisher + "\n# edited"), .text("other")), "left alone"))
+// A place that can't be read: nothing is written blind, unless a usable publisher was already found.
+precondition(planBlocked(publisherPlan(.unreadable, .missing), "Couldn't read ~/.hermes/tools/proactive_tasks.py"))
+precondition(planBlocked(publisherPlan(.missing, .unreadable), "Couldn't read ~/.hermes/proactive_tasks.py"))
+precondition(publisherPlan(.text(bundledPublisher), .unreadable) == .use(toolsPath))
+// Only the same file back counts as installed: a partial write doesn't, and a retry is the same plan again.
+precondition(SuggestionPublisher.isInstalled(.text(bundledPublisher)) && SuggestionPublisher.isInstalled(.text(bundledPublisher + "\n")))
+precondition(!SuggestionPublisher.isInstalled(.text(String(bundledPublisher.prefix(200)))) && !SuggestionPublisher.isInstalled(.missing) && !SuggestionPublisher.isInstalled(.unreadable))
+precondition(publisherPlan(.text(String(bundledPublisher.prefix(200))), .missing) == .install([rootPath]))
+precondition(SuggestionPublisher.installFailed(machine: "Mac", paths: [toolsPath, rootPath]).contains("Nothing else was changed"))
 
 // The managed suggestion routine: recognised by name and marker, never anyone else's.
 typealias SJob = SuggestionRoutine.Job
-let routinePrompt = SuggestionRoutine.prompt(home: "~/.hermes", profile: "default")
+let routinePrompt = SuggestionRoutine.prompt(publisher: toolsPath, home: "~/.hermes", profile: "default")
 precondition(routinePrompt.hasPrefix(SuggestionRoutine.marker))
 precondition(routinePrompt.contains("python3 \"$HOME\"'/.hermes/tools/proactive_tasks.py' --home=\"$HOME\"'/.hermes' --status"))
+precondition(SuggestionRoutine.prompt(publisher: rootPath, home: "~/.hermes", profile: "default").contains("python3 \"$HOME\"'/.hermes/proactive_tasks.py' --home="))
 precondition(routinePrompt.contains("--source='default'") && routinePrompt.contains("gather nothing, publish nothing"))
 // Paths and names are passed as single shell arguments. The same vectors are run for real by the Python tests.
 precondition(SuggestionRoutine.shellQuote("it's") == "'it'\\''s'" && SuggestionRoutine.shellPath("~") == "\"$HOME\"")
@@ -204,9 +270,10 @@ let commandVectors = try! JSONSerialization.jsonObject(with: FileManager.default
 precondition(commandVectors.count >= 7)
 for vector in commandVectors {
     func real(_ key: String) -> String { vector[key]!.replacingOccurrences(of: "{TMP}", with: "/tmp/x") }
-    precondition(SuggestionRoutine.statusCommand(home: real("home")) == real("status"), real("home"))
-    precondition(SuggestionRoutine.publishCommand(home: real("home"), profile: real("profile")) == real("publish"), real("home"))
-    precondition(SuggestionRoutine.prompt(home: real("home"), profile: real("profile")).components(separatedBy: "\n").count == 8)
+    precondition(SuggestionRoutine.statusCommand(publisher: real("publisher"), home: real("home")) == real("status"), real("home"))
+    precondition(SuggestionRoutine.publishCommand(publisher: real("publisher"), home: real("home"), profile: real("profile")) == real("publish"), real("home"))
+    precondition(SuggestionRoutine.prompt(publisher: real("publisher"), home: real("home"), profile: real("profile")).components(separatedBy: "\n").count == 8)
+    precondition(SuggestionPublisher.candidates(home: real("home")).contains(real("publisher")))
 }
 precondition(SuggestionRoutine.isSafeForCommand("a b'c") && !SuggestionRoutine.isSafeForCommand("") && !SuggestionRoutine.isSafeForCommand("a\nb") && !SuggestionRoutine.isSafeForCommand("a\u{2028}b"))
 let managedJob = SJob(id: "j1", name: SuggestionRoutine.name, prompt: routinePrompt, enabled: true)
@@ -215,34 +282,35 @@ let userRoutineJob = SJob(id: "j2", name: "Morning suggestions", prompt: "Publis
 let lookalikeJob = SJob(id: "j3", name: SuggestionRoutine.name, prompt: "My own routine", enabled: true)
 precondition(SuggestionRoutine.managed([userRoutineJob, managedJob, lookalikeJob]) == [managedJob])
 precondition(SuggestionRoutine.nameTaken([lookalikeJob]) && !SuggestionRoutine.nameTaken([managedJob, userRoutineJob]))
-func routineSteps(_ on: Bool, _ publisher: SuggestionRoutine.Publisher = .current, _ jobs: [SJob] = []) -> [SuggestionRoutine.Step] {
-    SuggestionRoutine.steps(on: on, publisher: publisher, jobs: jobs, machine: "Mac", home: "~/.hermes", profile: "default")
+func routineSteps(_ on: Bool, _ plan: SuggestionPublisher.Plan = .use(toolsPath), _ jobs: [SJob] = []) -> [SuggestionRoutine.Step] {
+    SuggestionRoutine.steps(on: on, plan: plan, jobs: jobs, machine: "Mac", home: "~/.hermes", profile: "default")
 }
 func isBlocked(_ steps: [SuggestionRoutine.Step], _ text: String) -> Bool {
     if steps.count == 1, case .blocked(let why) = steps[0] { return why.contains(text) }
     return false
 }
-// On: the switch first, then the routine. Restart: the same listing gives the same answer, nothing is added twice.
+// Fresh machine: the publisher goes in first, then the switch, then the routine.
+precondition(routineSteps(true, .install([toolsPath, rootPath])) == [.install([toolsPath, rootPath]), .saveSwitch(true), .add])
+precondition(routineSteps(true, .install([rootPath]), [managedJobPaused]) == [.install([rootPath]), .saveSwitch(true), .resume("j1")])
+// Publisher already there: the switch, then the routine. Restart: the same listing gives the same answer, nothing is added twice.
 precondition(routineSteps(true) == [.saveSwitch(true), .add])
-precondition(routineSteps(true, .current, [userRoutineJob]) == [.saveSwitch(true), .add])
-precondition(routineSteps(true, .current, [managedJob, userRoutineJob]) == [.saveSwitch(true)])
-precondition(routineSteps(true, .current, [managedJobPaused]) == [.saveSwitch(true), .resume("j1")])
-// On is refused, with nothing changed, unless the publisher is there and honours the switch.
-precondition(isBlocked(routineSteps(true, .missing), "Copy scripts/proactive_tasks.py to ~/.hermes/tools/proactive_tasks.py"))
-precondition(isBlocked(routineSteps(true, .outdated, [managedJob]), "older copy that ignores the switch"))
-precondition(isBlocked(routineSteps(true, .unknown), "nothing was changed"))
-precondition(isBlocked(routineSteps(true, .current, [lookalikeJob]), "didn't create"))
+precondition(routineSteps(true, .use(toolsPath), [userRoutineJob]) == [.saveSwitch(true), .add])
+precondition(routineSteps(true, .use(rootPath), [managedJob, userRoutineJob]) == [.saveSwitch(true)])
+precondition(routineSteps(true, .use(toolsPath), [managedJobPaused]) == [.saveSwitch(true), .resume("j1")])
+// On is refused, with nothing written, when the publisher can't be resolved or the reserved name is someone else's.
+precondition(isBlocked(routineSteps(true, .blocked("left alone")), "left alone"))
+precondition(isBlocked(routineSteps(true, .install([rootPath]), [lookalikeJob]), "didn't create"))
 // A name or folder with a line break can't be put on a command line: on is refused, off still works.
-precondition(isBlocked(SuggestionRoutine.steps(on: true, publisher: .current, jobs: [], machine: "Mac", home: "/srv/a\nb", profile: "default"), "can't be passed safely"))
-precondition(isBlocked(SuggestionRoutine.steps(on: true, publisher: .current, jobs: [], machine: "Mac", home: "~/.hermes", profile: "x\ny"), "can't be passed safely"))
-precondition(SuggestionRoutine.steps(on: false, publisher: .current, jobs: [managedJob], machine: "Mac", home: "/srv/a\nb", profile: "x\ny") == [.saveSwitch(false), .pause("j1")])
-// Off: publishing closes first, then only managed routines are paused. Legacy and lookalikeJob routines are left alone.
-precondition(routineSteps(false, .current, [userRoutineJob, managedJob, lookalikeJob]) == [.saveSwitch(false), .pause("j1")])
-precondition(routineSteps(false, .missing, [managedJobPaused, userRoutineJob]) == [.saveSwitch(false)])
+precondition(isBlocked(SuggestionRoutine.steps(on: true, plan: .install([rootPath]), jobs: [], machine: "Mac", home: "/srv/a\nb", profile: "default"), "can't be passed safely"))
+precondition(isBlocked(SuggestionRoutine.steps(on: true, plan: .use(toolsPath), jobs: [], machine: "Mac", home: "~/.hermes", profile: "x\ny"), "can't be passed safely"))
+precondition(SuggestionRoutine.steps(on: false, plan: .use(""), jobs: [managedJob], machine: "Mac", home: "/srv/a\nb", profile: "x\ny") == [.saveSwitch(false), .pause("j1")])
+// Off: publishing closes first, then only managed routines are paused. It never installs and is never refused,
+// whatever state the publisher is in. Routines people made themselves are left alone.
+precondition(routineSteps(false, .blocked("left alone"), [userRoutineJob, managedJob, lookalikeJob]) == [.saveSwitch(false), .pause("j1")])
+precondition(routineSteps(false, .install([toolsPath, rootPath]), [managedJobPaused, userRoutineJob]) == [.saveSwitch(false)])
 precondition(routineSteps(false) == [.saveSwitch(false)])
 // Two machines: each is decided from its own listing only.
-precondition(routineSteps(true, .current, [managedJob]) != routineSteps(false, .current, [managedJob]))
-precondition(SuggestionRoutine.publisherIsCurrent("class SuggestionsOff(Exception):\ndef is_enabled(home):") && !SuggestionRoutine.publisherIsCurrent("def publish(home, task):"))
+precondition(routineSteps(true, .use(toolsPath), [managedJob]) != routineSteps(false, .use(toolsPath), [managedJob]))
 precondition(SuggestionRoutine.stillScheduled(bot: "Scout", why: "Not confirmed.").contains("still scheduled and will use Scout's model"))
 
 // Which machines are on comes from the machines; the machines filter changes the view only.

@@ -2,43 +2,50 @@
  {
   "home": "~/.hermes",
   "profile": "default",
+  "publisher": "~/.hermes/tools/proactive_tasks.py",
   "status": "python3 \"$HOME\"'/.hermes/tools/proactive_tasks.py' --home=\"$HOME\"'/.hermes' --status",
   "publish": "python3 \"$HOME\"'/.hermes/tools/proactive_tasks.py' --home=\"$HOME\"'/.hermes' --id <stable-event-id> --source='default' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "{TMP}/my home",
   "profile": "night owl",
-  "status": "python3 '{TMP}/my home/tools/proactive_tasks.py' --home='{TMP}/my home' --status",
-  "publish": "python3 '{TMP}/my home/tools/proactive_tasks.py' --home='{TMP}/my home' --id <stable-event-id> --source='night owl' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
+  "publisher": "{TMP}/my home/proactive_tasks.py",
+  "status": "python3 '{TMP}/my home/proactive_tasks.py' --home='{TMP}/my home' --status",
+  "publish": "python3 '{TMP}/my home/proactive_tasks.py' --home='{TMP}/my home' --id <stable-event-id> --source='night owl' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "{TMP}/it's; touch PWNED",
   "profile": "a'b\"c",
+  "publisher": "{TMP}/it's; touch PWNED/tools/proactive_tasks.py",
   "status": "python3 '{TMP}/it'\\''s; touch PWNED/tools/proactive_tasks.py' --home='{TMP}/it'\\''s; touch PWNED' --status",
   "publish": "python3 '{TMP}/it'\\''s; touch PWNED/tools/proactive_tasks.py' --home='{TMP}/it'\\''s; touch PWNED' --id <stable-event-id> --source='a'\\''b\"c' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end",
   "profile": "$(touch PWNED);`touch PWNED`",
-  "status": "python3 '{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end/tools/proactive_tasks.py' --home='{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end' --status",
-  "publish": "python3 '{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end/tools/proactive_tasks.py' --home='{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end' --id <stable-event-id> --source='$(touch PWNED);`touch PWNED`' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
+  "publisher": "{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end/proactive_tasks.py",
+  "status": "python3 '{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end/proactive_tasks.py' --home='{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end' --status",
+  "publish": "python3 '{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end/proactive_tasks.py' --home='{TMP}/$(touch PWNED) `touch PWNED` & | * ? < > \\ end' --id <stable-event-id> --source='$(touch PWNED);`touch PWNED`' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "~/.hermes/profiles/o'brien & co",
   "profile": "-rf --home=/ x",
-  "status": "python3 \"$HOME\"'/.hermes/profiles/o'\\''brien & co/tools/proactive_tasks.py' --home=\"$HOME\"'/.hermes/profiles/o'\\''brien & co' --status",
-  "publish": "python3 \"$HOME\"'/.hermes/profiles/o'\\''brien & co/tools/proactive_tasks.py' --home=\"$HOME\"'/.hermes/profiles/o'\\''brien & co' --id <stable-event-id> --source='-rf --home=/ x' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
+  "publisher": "~/.hermes/profiles/o'brien & co/proactive_tasks.py",
+  "status": "python3 \"$HOME\"'/.hermes/profiles/o'\\''brien & co/proactive_tasks.py' --home=\"$HOME\"'/.hermes/profiles/o'\\''brien & co' --status",
+  "publish": "python3 \"$HOME\"'/.hermes/profiles/o'\\''brien & co/proactive_tasks.py' --home=\"$HOME\"'/.hermes/profiles/o'\\''brien & co' --id <stable-event-id> --source='-rf --home=/ x' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "{TMP}/café 東京",
   "profile": "défaut",
+  "publisher": "{TMP}/café 東京/tools/proactive_tasks.py",
   "status": "python3 '{TMP}/café 東京/tools/proactive_tasks.py' --home='{TMP}/café 東京' --status",
   "publish": "python3 '{TMP}/café 東京/tools/proactive_tasks.py' --home='{TMP}/café 東京' --id <stable-event-id> --source='défaut' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  },
  {
   "home": "{TMP}/-dash",
   "profile": "-x",
-  "status": "python3 '{TMP}/-dash/tools/proactive_tasks.py' --home='{TMP}/-dash' --status",
-  "publish": "python3 '{TMP}/-dash/tools/proactive_tasks.py' --home='{TMP}/-dash' --id <stable-event-id> --source='-x' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
+  "publisher": "{TMP}/-dash/proactive_tasks.py",
+  "status": "python3 '{TMP}/-dash/proactive_tasks.py' --home='{TMP}/-dash' --status",
+  "publish": "python3 '{TMP}/-dash/proactive_tasks.py' --home='{TMP}/-dash' --id <stable-event-id> --source='-x' --kind <email|meeting|reminder|document|goal|custom> --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
  }
 ]

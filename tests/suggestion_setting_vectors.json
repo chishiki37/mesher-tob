@@ -1,0 +1,178 @@
+{
+ "read": [
+  {
+   "canonical": null,
+   "fallback": null,
+   "app": false,
+   "publisher": false,
+   "why": "never set up"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":true}",
+   "fallback": null,
+   "app": true,
+   "publisher": true,
+   "why": "on in the usual place"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":false}",
+   "fallback": null,
+   "app": false,
+   "publisher": false,
+   "why": "off in the usual place"
+  },
+  {
+   "canonical": null,
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": true,
+   "publisher": true,
+   "why": "fresh machine: saved beside the folder"
+  },
+  {
+   "canonical": null,
+   "fallback": "{\"version\":1,\"enabled\":false}",
+   "app": false,
+   "publisher": false,
+   "why": "off beside the folder"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":true}",
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": true,
+   "publisher": true,
+   "why": "both agree on"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":false}",
+   "fallback": "{\"version\":1,\"enabled\":false}",
+   "app": false,
+   "publisher": false,
+   "why": "both agree off"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":false}",
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": false,
+   "publisher": false,
+   "why": "a stale on copy can't undo opt-out"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":true}",
+   "fallback": "{\"version\":1,\"enabled\":false}",
+   "app": false,
+   "publisher": false,
+   "why": "an opt-out in either place wins"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":\"yes\"",
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": false,
+   "publisher": false,
+   "why": "malformed usual file: ambiguous, so off"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":true}",
+   "fallback": "{\"version\":1,\"enabled\":\"yes\"",
+   "app": false,
+   "publisher": false,
+   "why": "malformed second file: ambiguous, so off"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":\"yes\"",
+   "fallback": null,
+   "app": false,
+   "publisher": false,
+   "why": "malformed alone"
+  },
+  {
+   "canonical": null,
+   "fallback": "{\"version\":1,\"enabled\":\"yes\"",
+   "app": false,
+   "publisher": false,
+   "why": "malformed second alone"
+  },
+  {
+   "canonical": "",
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": false,
+   "publisher": false,
+   "why": "empty file is not an on"
+  },
+  {
+   "canonical": {
+    "unreadable": true
+   },
+   "fallback": "{\"version\":1,\"enabled\":true}",
+   "app": null,
+   "publisher": false,
+   "why": "can't read the usual file: not on"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":true}",
+   "fallback": {
+    "unreadable": true
+   },
+   "app": null,
+   "publisher": false,
+   "why": "can't read the second file: not on"
+  },
+  {
+   "canonical": {
+    "unreadable": true
+   },
+   "fallback": null,
+   "app": null,
+   "publisher": false,
+   "why": "can't read, nothing else"
+  },
+  {
+   "canonical": null,
+   "fallback": {
+    "unreadable": true
+   },
+   "app": null,
+   "publisher": false,
+   "why": "can't read the second, nothing else"
+  },
+  {
+   "canonical": "{\"version\":1,\"enabled\":false}",
+   "fallback": {
+    "unreadable": true
+   },
+   "app": false,
+   "publisher": false,
+   "why": "an explicit off is enough"
+  },
+  {
+   "canonical": {
+    "unreadable": true
+   },
+   "fallback": "{\"version\":1,\"enabled\":false}",
+   "app": false,
+   "publisher": false,
+   "why": "an explicit off is enough"
+  }
+ ],
+ "write": [
+  {
+   "canonical_saved": true,
+   "second_exists": true,
+   "write_second": true
+  },
+  {
+   "canonical_saved": true,
+   "second_exists": false,
+   "write_second": false
+  },
+  {
+   "canonical_saved": false,
+   "second_exists": true,
+   "write_second": true
+  },
+  {
+   "canonical_saved": false,
+   "second_exists": false,
+   "write_second": true
+  }
+ ]
+}
