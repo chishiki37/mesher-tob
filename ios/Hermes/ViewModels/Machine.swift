@@ -544,6 +544,16 @@ final class Machine: Identifiable {
                                                   "prompt": prompt, "profile": bot.name])
     }
 
+    /// Makes a routine again with a new schedule or prompt. The gateway has no call that edits a routine, so
+    /// this removes it and adds its replacement, behind one confirmation. If the add fails the routine is
+    /// gone, and the caller says so.
+    func replaceRoutine(_ r: Routine, bot: Bot, name: String, schedule: String, prompt: String) async throws {
+        try await confirmRoutine("Update routine \(Self.routineLabel(r))")
+        try await gateway.request("cron.manage", ["action": "remove", "name": r.id, "profile": bot.name])
+        try await gateway.request("cron.manage", ["action": "add", "name": name, "schedule": schedule,
+                                                  "prompt": prompt, "profile": bot.name])
+    }
+
     // MARK: Bot configuration (profiles.describe / profiles.configure)
 
     func describe(_ bot: Bot) async throws -> JSONValue {

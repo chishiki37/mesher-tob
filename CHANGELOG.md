@@ -7,6 +7,12 @@
 - Turning a machine on now puts the publisher on it (no manual copy): the apps carry `scripts/proactive_tasks.py`, save it to the default bot's `tools` folder or, failing that, the profile folder, and read it back. Files they don't recognise are never overwritten. The switch gains a second place (`proactive-tasks-settings.json`) for machines whose folder doesn't exist yet; an off in either place wins.
 - Breaking for existing setups: every machine starts off. Copy the new `scripts/proactive_tasks.py` to each machine and turn the machine on in the app. Older copies of the script ignore the switch; the apps flag them.
 - The Tasks section is now labelled Suggestions (tab, drawer, title, search). Feed paths are unchanged; the feed gains a `gate` mark.
+- Each machine that is on gets Options: when it last checked, how often it checks, Check now, and the kinds and bots to include. See "Options for a machine" in [TASKS.md](TASKS.md).
+- The publisher records each check in `proactive-tasks/last-run.json` (`--status` starts it, `--finish` ends it, and it counts what it took and refused). The list shows "Last checked …" per machine.
+- Suggestions can carry evidence (`--evidence`, up to five lines), shown on the card and in the chat draft. The managed routine now asks for it and ends with `--finish`.
+- Kinds and bots left out are saved beside the switch (`exclude_kinds`, `exclude_sources`); the publisher refuses them (exit 4) and the apps hide them.
+- The managed routine's schedule is now the cron line `0 8 * * *`. Hermes's parser refuses "every day at 8am", so the earlier schedule could not be added on a current gateway. Changing how often it runs, or updating an earlier routine, removes it and adds it again (`replaceRoutine`).
+- Machines set up before this are offered "Update this machine", which replaces the earlier publisher and routine together.
 - Not built or run on a device yet: the Swift and Kotlin changes were checked by reading and by the portable checks only. See [TASKS.md](TASKS.md).
 
 ## Build 29 · Approval responses

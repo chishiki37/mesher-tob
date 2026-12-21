@@ -556,18 +556,15 @@ class MobileChecks(unittest.TestCase):
         android_view = (android / "ui/TasksScreen.kt").read_text()
         for code in (ios_view, android_view):
             for text in ("Suggestions are off", "Choose machines", "All machines", "Show in this list" if code is ios_view else "Machines shown",
-                         "stays off until you turn it on", "Off by default, and saved on the machine itself.",
-                         "Turning a machine on adds one routine to its default bot",
-                         "also saves the publisher script into its default bot's folder; a different file already there is never overwritten",
-                         "closes publishing first, then pauses that routine.",
-                         "It is shown as paused only once the machine lists it that way",
+                         "stays off until you turn it on", "Each machine stays off until you turn it on.",
+                         "adds one routine to that bot", "A different file already there is never overwritten.",
+                         "Stops publishing first, then pauses that routine.",
                          "A run already in progress finishes and uses the model, but can't publish.",
-                         "Publishing is off and the suggestion routine is paused.",
-                         "Routines you made yourself are never changed",
+                         "Off. Its routine is paused.", "Off, but its routine is still scheduled.",
+                         "Routines you made yourself, other machines and your connected apps.",
                          "Pause suggestion routine", "Schedule suggestion routine",
                          "older copy that ignores this switch", "so they stay hidden. Pull to retry.",
-                         "No suggestions from the machines shown.", "This phone doesn't write them.",
-                         "This screen doesn't connect apps or move data between machines.", "Review in chat"):
+                         "No suggestions from the machines shown.", "This phone only shows them.", "Review in chat"):
                 self.assertIn(text, code)
             # Nothing here may claim app access or on-device generation that isn't built, and the
             # choice is no longer kept on the phone.
@@ -588,7 +585,14 @@ class MobileChecks(unittest.TestCase):
         for code in (ios_view, android_view):
             for call in ("cron.manage", "removeRoutine"):
                 self.assertNotIn(call, code)
-            self.assertEqual(code.count("addRoutine("), 1)
+            # The scheduled routine and a one-off check now: the only two adds. Changing how often it runs,
+            # or updating its instructions, makes the managed routine again through replaceRoutine.
+            self.assertEqual(code.count("addRoutine("), 2)
+            self.assertEqual(code.count("replaceRoutine(found, "), 2)
+            self.assertEqual(code.count("replaceRoutine("), 2)
+            for text in ("Check now", "How often", "Kinds to include", "Bots to include", "Where it was seen", "Update this machine", "How this works",
+                         "but that is an instruction, not a guarantee"):
+                self.assertIn(text, code)
             self.assertEqual(code.count("setRoutine(found, "), 2)
             self.assertEqual(code.count("setRoutine("), 2)
             self.assertIn("SuggestionRoutine.steps(", code)
@@ -622,7 +626,15 @@ class MobileChecks(unittest.TestCase):
             return re.search(r'(?:static let|const val) %s = "([^"]+)"' % key, code, re.I).group(1)
         for key in ("name", "marker", "schedule"):
             self.assertEqual(const(swift, key), const(kotlin, key), key)
-        self.assertIn('@State private var schedule = "%s"' % const(swift, "schedule"), (ios / "Views/RoutinesView.swift").read_text())
+        # The schedule is one Hermes takes: a cron line or "every 4h". "every day at 8am" is refused by its parser.
+        self.assertEqual(const(swift, "schedule"), "0 8 * * *")
+        for code in (swift, kotlin):
+            for sent in ('"0 8 * * *"', '"0 8 * * 1-5"', '"0 8,16 * * *"', '"every 4h"', '"every 1h"', '"every 240m"', '"every 60m"'):
+                self.assertIn(sent, code)
+        self.assertEqual(const(swift, "nowName"), const(kotlin, "NOW_NAME"))
+        self.assertEqual((const(swift, "nowSchedule"), const(kotlin, "NOW_SCHEDULE")), ("1m", "1m"))
+        self.assertTrue(const(swift, "marker").startswith(const(swift, "markerPrefix")))
+        self.assertEqual(const(swift, "markerPrefix"), const(kotlin, "MARKER_PREFIX"))
         # Same instructions on both platforms, and the commands come from the quoting functions, not from
         # text pasted into the prompt.
         def lines(code):
@@ -630,10 +642,10 @@ class MobileChecks(unittest.TestCase):
             return re.findall(r'^\s+"((?:Step|If it does|Do not send).*)",$', body, re.M), body
         swift_lines, swift_body = lines(swift)
         kotlin_lines, kotlin_body = lines(kotlin)
-        self.assertEqual(len(swift_lines), 5)
+        self.assertEqual(len(swift_lines), 6)
         self.assertEqual(swift_lines, kotlin_lines)
-        for body, calls in ((swift_body, ("statusCommand(publisher: publisher, home: home)", "publishCommand(publisher: publisher, home: home, profile: profile)")),
-                            (kotlin_body, ("statusCommand(publisher, home)", "publishCommand(publisher, home, profile)"))):
+        for body, calls in ((swift_body, ("statusCommand(publisher: publisher, home: home)", "publishCommand(publisher: publisher, home: home, profile: profile)", "finishCommand(publisher: publisher, home: home)")),
+                            (kotlin_body, ("statusCommand(publisher, home)", "publishCommand(publisher, home, profile)", "finishCommand(publisher, home)"))):
             for call in calls:
                 self.assertIn(call, body)
             self.assertNotIn("python3", body)
@@ -648,8 +660,8 @@ class MobileChecks(unittest.TestCase):
             for shared in ("suggestion_command_vectors.json", "suggestion_setting_vectors.json", "fixtures/proactive_tasks_legacy.py"):
                 self.assertIn(shared, Path(name).read_text())
         # Every flag the routine is told to use is one the publisher accepts.
-        flags = set(re.findall(r"(?<=\s)--[a-z-]+", vectors[0]["status"] + " " + vectors[0]["publish"]))
-        self.assertEqual(flags, {"--home", "--status", "--id", "--source", "--kind", "--title", "--reason", "--context", "--priority", "--ttl-hours"})
+        flags = set(re.findall(r"(?<=\s)--[a-z-]+", vectors[0]["status"] + " " + vectors[0]["publish"] + " " + vectors[0]["finish"]))
+        self.assertEqual(flags, {"--home", "--status", "--finish", "--id", "--source", "--kind", "--title", "--reason", "--context", "--priority", "--ttl-hours", "--evidence"})
         for flag in flags:
             self.assertIn('"%s"' % flag, publisher)
         # The UI and docs don't present the routine's first step as a gate in front of the model.
@@ -708,7 +720,15 @@ class MobileChecks(unittest.TestCase):
         ios_view = (ios / "Views/TasksView.swift").read_text()
         android_view = (android / "ui/TasksScreen.kt").read_text()
         self.assertIn("SuggestionSetting.effective(canonical: canonical, fallback: fallback)", ios_view)
-        self.assertIn("SuggestionSetting.effective(read(m, canonical, owner), read(m, fallback, owner))", android_view)
+        self.assertIn("SuggestionSetting.effective(usual, second)", android_view)
+        # What a machine leaves out is read from the same two files and written back with the switch.
+        self.assertIn("SuggestionOptions.effective(canonical: canonical, fallback: fallback)", ios_view)
+        self.assertIn("SuggestionOptions.effective(usual, second)", android_view)
+        self.assertIn("(options[m.id.uuidString] ?? SuggestionOptions()).json(enabled: value)", ios_view)
+        self.assertIn("(options[m.id] ?: SuggestionOptions()).json(value)", android_view)
+        for name in ("exclude_kinds", "exclude_sources", "last-run.json"):
+            for code in (swift, kotlin, publisher):
+                self.assertIn(name, code)
         for view in (ios_view, android_view):
             self.assertEqual(view.count("SuggestionSetting.alsoWriteSecond("), 1)
             self.assertEqual(view.count("SuggestionSetting.saveProblem("), 1)

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import subprocess
-from proactive_tasks import SuggestionsOff, is_enabled, publish
+from proactive_tasks import SuggestionExcluded, SuggestionsOff, exclusions, is_enabled, publish
 
 SCRIPT = str(Path(__file__).resolve().parents[1] / "scripts" / "proactive_tasks.py")
 # Exactly what the apps write to <home>/proactive-tasks/settings.json.
@@ -32,7 +32,7 @@ def legacy_publish(home, t, now):
 
 
 def cli(home, *extra, id="cli"):
-    return subprocess.run([sys.executable, SCRIPT, "--home", str(home), *extra] if "--status" in extra else
+    return subprocess.run([sys.executable, SCRIPT, "--home", str(home), *extra] if "--status" in extra or "--finish" in extra else
                           [sys.executable, SCRIPT, "--home", str(home), "--id", id, "--title", "Review", "--reason", "Due",
                            "--context", "Draft", "--source", "default", *extra], capture_output=True, text=True)
 
@@ -239,6 +239,130 @@ class MachineSwitchTest(unittest.TestCase):
         self.assertEqual(self.feed(self.a)["gate"], 1)
 
 
+class RunRecordEvidenceAndExclusionsTest(unittest.TestCase):
+    """What a run leaves behind (last-run.json), where a suggestion was seen (evidence), and what a machine
+    leaves out (exclude_kinds / exclude_sources beside the switch)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name) / "home"
+        self.root = self.home / "proactive-tasks"
+
+    def run_record(self):
+        return json.loads((self.root / "last-run.json").read_text())
+
+    def feed(self):
+        return json.loads((self.root / "feed.json").read_text())["tasks"]
+
+    def test_a_run_is_recorded_from_status_to_finish(self):
+        switch(self.home, ON)
+        self.assertEqual(cli(self.home, "--status").stdout, "on\n")
+        started = self.run_record()
+        self.assertEqual((started["version"], started["finished_at"], started["published"], started["refused"]), (1, None, 0, 0))
+        self.assertEqual(cli(self.home, id="one").returncode, 0)
+        self.assertEqual(cli(self.home, id="two").returncode, 0)
+        done = cli(self.home, "--finish")
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "Recorded: 2 published, 0 left out."))
+        run = self.run_record()
+        self.assertEqual((run["published"], run["started_at"]), (2, started["started_at"]))
+        self.assertGreaterEqual(run["finished_at"], run["started_at"])
+        # A run that finds nothing still leaves a record, so "nothing new" can be told from "never ran".
+        self.assertEqual(cli(self.home, "--status").returncode, 0)
+        self.assertEqual(cli(self.home, "--finish").stdout.strip(), "Recorded: 0 published, 0 left out.")
+        self.assertEqual(self.run_record()["published"], 0)
+
+    def test_nothing_is_recorded_while_the_machine_is_off(self):
+        for flag in ("--status", "--finish"):
+            got = cli(self.home, flag)
+            self.assertEqual((got.returncode, got.stdout.strip()), (3, "off"))
+        self.assertFalse((self.root / "last-run.json").exists())
+        switch(self.home, OFF)
+        self.assertEqual(cli(self.home, "--finish").returncode, 3)
+        self.assertFalse((self.root / "last-run.json").exists())
+
+    def test_publishing_without_status_still_leaves_a_record(self):
+        switch(self.home, ON)
+        publish(self.home, task("a"), 100)
+        self.assertEqual((self.run_record()["started_at"], self.run_record()["published"]), (100, 1))
+        cli(self.home, "--finish")
+        # After a finished run, a later publish starts a new record instead of adding to the old one.
+        publish(self.home, task("b"), 10 ** 10)
+        self.assertEqual((self.run_record()["started_at"], self.run_record()["published"], self.run_record()["finished_at"]), (10 ** 10, 1, None))
+
+    def test_a_damaged_record_is_replaced(self):
+        switch(self.home, ON)
+        (self.root / "last-run.json").write_text("{oops")
+        publish(self.home, task("a"), 100)
+        self.assertEqual(self.run_record()["published"], 1)
+        (self.root / "last-run.json").write_text('{"version":1,"started_at":1,"finished_at":null,"published":"many","refused":true}')
+        publish(self.home, task("b"), 100)
+        self.assertEqual((self.run_record()["published"], self.run_record()["refused"]), (1, 0))
+
+    def test_evidence_is_kept_with_the_suggestion(self):
+        switch(self.home, ON)
+        publish(self.home, task("a", evidence=["  Inbox: Dana asked for the report by Friday  ", "Follow-up: no draft yet"]), 100)
+        self.assertEqual(self.feed()[0]["evidence"], ["Inbox: Dana asked for the report by Friday", "Follow-up: no draft yet"])
+        # None given: the row is exactly what it was before evidence existed.
+        publish(self.home, task("b"), 100)
+        self.assertNotIn("evidence", next(t for t in self.feed() if t["id"] == "b"))
+        got = cli(self.home, "--evidence", "Chat: asked three Mondays in a row", "--evidence", "Routine: digest missed", id="c")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(next(t for t in self.feed() if t["id"] == "c")["evidence"], ["Chat: asked three Mondays in a row", "Routine: digest missed"])
+
+    def test_evidence_is_bounded(self):
+        switch(self.home, ON)
+        for bad in (["x"] * 6, [""], ["   "], ["y" * 301]):
+            with self.assertRaises(ValueError):
+                publish(self.home, task("a", evidence=bad), 100)
+        self.assertFalse((self.root / "feed.json").exists())
+        publish(self.home, task("a", evidence=["y" * 300] * 5), 100)
+        self.assertEqual(len(self.feed()[0]["evidence"]), 5)
+
+    def test_left_out_kinds_and_bots_are_refused_and_counted(self):
+        switch(self.home, '{"version":1,"enabled":true,"exclude_kinds":["email"],"exclude_sources":["night owl"]}')
+        self.assertEqual(exclusions(self.home), ({"email"}, {"night owl"}))
+        status = cli(self.home, "--status")
+        self.assertEqual(status.stdout.splitlines(), ["on", "Leave out these kinds: email", "Leave out these bots: night owl"])
+        with self.assertRaises(SuggestionExcluded):
+            publish(self.home, dict(task("mail"), kind="email"), 100)
+        with self.assertRaises(SuggestionExcluded):
+            publish(self.home, dict(task("owl"), source="night owl"), 100)
+        self.assertFalse((self.root / "feed.json").exists())
+        publish(self.home, task("doc"), 100)
+        self.assertEqual([t["id"] for t in self.feed()], ["doc"])
+        self.assertEqual((self.run_record()["published"], self.run_record()["refused"]), (1, 2))
+        refused = cli(self.home, "--kind", "email", id="mail2")
+        self.assertEqual(refused.returncode, 4)
+        self.assertIn("leaves out email suggestions", refused.stderr)
+
+    def test_leaving_something_out_later_drops_what_was_published(self):
+        switch(self.home, ON)
+        publish(self.home, dict(task("mail"), kind="email"), 100)
+        publish(self.home, task("doc"), 100)
+        switch(self.home, '{"version":1,"enabled":true,"exclude_kinds":["email"],"exclude_sources":[]}')
+        publish(self.home, task("doc2"), 100)
+        self.assertEqual(sorted(t["id"] for t in self.feed()), ["doc", "doc2"])
+
+    def test_either_copy_leaving_something_out_keeps_it_out(self):
+        switch(self.home, ON)
+        (self.home / "proactive-tasks-settings.json").write_text('{"version":1,"enabled":true,"exclude_kinds":["meeting"],"exclude_sources":[]}')
+        self.assertEqual(exclusions(self.home), ({"meeting"}, set()))
+        with self.assertRaises(SuggestionExcluded):
+            publish(self.home, dict(task("m"), kind="meeting"), 100)
+
+    def test_malformed_exclusions_leave_nothing_out_and_never_turn_a_machine_on(self):
+        for text in ('{"version":1,"enabled":true,"exclude_kinds":"email","exclude_sources":7}',
+                     '{"version":1,"enabled":true,"exclude_kinds":["nope",3,null],"exclude_sources":[""]}'):
+            switch(self.home, text)
+            self.assertEqual(exclusions(self.home), (set(), set()))
+            self.assertTrue(is_enabled(self.home))
+        switch(self.home, '{"version":1,"enabled":false,"exclude_kinds":[],"exclude_sources":[]}')
+        self.assertFalse(is_enabled(self.home))
+        with self.assertRaises(SuggestionsOff):
+            publish(self.home, task("a"), 100)
+
+
 def shell_quote(text):
     """The rule both apps implement (SuggestionRoutine.shellQuote)."""
     return "'" + text.replace("'", "'\\''") + "'"
@@ -256,14 +380,20 @@ def routine_commands(publisher, home, profile):
     tool = "python3 " + shell_path(publisher) + " --home=" + shell_path(home)
     return (tool + " --status",
             tool + " --id <stable-event-id> --source=" + shell_quote(profile) + " --kind <email|meeting|reminder|document|goal|custom>"
-            " --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48")
+            " --title <short title> --reason <why it matters> --context <short, non-secret context> --priority <0-100> --ttl-hours 48"
+            " --evidence <where you saw it: what it says>")
+
+
+def finish_command(publisher, home):
+    return "python3 " + shell_path(publisher) + " --home=" + shell_path(home) + " --finish"
 
 
 VECTORS = Path(__file__).resolve().parent / "suggestion_command_vectors.json"
 # What a bot is told to do with each <...>: one single-quoted shell argument. These try to break out.
 NASTY = {"<stable-event-id>": "evt-1", "<email|meeting|reminder|document|goal|custom>": "custom",
          "<short title>": "Review; touch PWNED $(touch PWNED) `touch PWNED` it's \"q\"",
-         "<why it matters>": "-due && touch PWNED", "<short, non-secret context>": "a | touch PWNED > PWNED", "<0-100>": "50"}
+         "<why it matters>": "-due && touch PWNED", "<short, non-secret context>": "a | touch PWNED > PWNED", "<0-100>": "50",
+         "<where you saw it: what it says>": "--inbox: it's \"due\" $(touch PWNED) > PWNED"}
 
 
 class ManagedRoutineCommandsTest(unittest.TestCase):
@@ -309,6 +439,7 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.vectors), 7)
         for v in self.vectors:
             self.assertEqual((v["status"], v["publish"]), routine_commands(v["publisher"], v["home"], v["profile"]), v["home"])
+            self.assertEqual(v["finish"], finish_command(v["publisher"], v["home"]), v["home"])
             self.assertIn(v["publisher"], (v["home"] + "/tools/proactive_tasks.py", v["home"] + "/proactive_tasks.py"))
         self.assertEqual({v["publisher"].endswith("/tools/proactive_tasks.py") for v in self.vectors}, {True, False})
         text = " ".join(v["home"] + v["profile"] for v in self.vectors)
@@ -347,6 +478,12 @@ class ManagedRoutineCommandsTest(unittest.TestCase):
             self.assertEqual((item["title"], item["reason"], item["context"]),
                              (NASTY["<short title>"], NASTY["<why it matters>"], NASTY["<short, non-secret context>"]))
             self.assertEqual((item["kind"], item["priority"], item["expires_at"] - item["created_at"]), ("custom", 50, 48 * 3600))
+            self.assertEqual(item["evidence"], [NASTY["<where you saw it: what it says>"]])
+            # The last step of a run: the record says it finished and counts what the publisher took.
+            finished = self.sh(self.real(v["finish"]))
+            self.assertEqual(finished.returncode, 0, finished.stderr)
+            run = json.loads((home / "proactive-tasks" / "last-run.json").read_text())
+            self.assertEqual((run["published"], run["refused"], run["finished_at"] is not None), (1, 0, True))
             self.assert_nothing_else_ran()
 
     def test_on_off_restart_and_two_machines(self):
@@ -630,8 +767,11 @@ class PublisherProvisioningTest(unittest.TestCase):
                 return path
         return None
 
-    def run_routine(self, publisher, id):
+    def run_routine(self, publisher, id, earlier=False):
         status, publish = routine_commands(str(publisher), str(self.m.home), "default")
+        # A routine made before evidence existed, which is what an earlier publisher is run by.
+        if earlier:
+            publish = publish.replace(" --evidence <where you saw it: what it says>", "")
         env = dict(os.environ, HOME=str(self.m.home))
         first = subprocess.run(["/bin/sh", "-c", status], env=env, capture_output=True, text=True)
         for slot, value in dict(NASTY, **{"<stable-event-id>": id}).items():
@@ -650,11 +790,11 @@ class PublisherProvisioningTest(unittest.TestCase):
         for name in ("swift", "kotlin"):
             source = app_source(name)
             known = set(re.findall(r'"([0-9a-f]{12,16}:\d+)"', source.split("legacyFingerprints")[1].split("\n")[0]))
-            self.assertEqual(len(known), 2, name)
+            self.assertEqual(len(known), 3, name)
             self.assertIn(fingerprint(legacy), known)
             self.assertNotIn(fingerprint(self.bundled), known)
         self.assertEqual(fingerprint("abc"), "e71fa2190541574b:3")
-        for commit in ("7368000", "95317fd"):
+        for commit in ("7368000", "95317fd", "0dde84c"):
             shown = subprocess.run(["git", "--no-optional-locks", "show", commit + ":scripts/proactive_tasks.py"], capture_output=True, text=True)
             if shown.returncode == 0:
                 self.assertIn(fingerprint(shown.stdout), known, commit)
@@ -701,7 +841,9 @@ class PublisherProvisioningTest(unittest.TestCase):
         shutil.copy(self.LEGACY, self.tools)
         self.m.app_save(False)
         # Version mismatch, shown for real: the earlier publisher has no --status and publishes while off.
-        self.assertEqual(self.run_routine(self.tools, "leak"), ("", 0))
+        self.assertEqual(self.run_routine(self.tools, "leak", earlier=True), ("", 0))
+        # It doesn't take the current routine's commands, which is why the routine is replaced with it.
+        self.assertEqual(self.run_routine(self.tools, "leak2"), ("", 2))
         self.assertEqual(len(json.loads((self.m.home / "proactive-tasks" / "feed.json").read_text())["tasks"]), 1)
         # The apps recognise it as theirs and replace it in place.
         self.assertEqual(self.install([self.tools]), self.tools)

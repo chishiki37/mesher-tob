@@ -22,9 +22,20 @@ private final class SuggestionSetup {
     func allChecked(_ machines: [Machine]) -> Bool { machines.allSatisfy { status[$0.id.uuidString] != nil } }
     func count(_ wanted: Status, in machines: [Machine]) -> Int { machines.filter { status[$0.id.uuidString] == wanted }.count }
 
-    enum RoutineState: Equatable { case absent, scheduled, paused, foreign, unknown }
+    /// outdated: ours and scheduled, but with earlier instructions (no evidence, no record of a check).
+    enum RoutineState: Equatable { case absent, scheduled, outdated, paused, foreign, unknown }
     /// The managed suggestion routine on each machine, as last listed. Only the setup screen asks.
     private(set) var routine: [String: RoutineState] = [:]
+    /// What each machine leaves out, as its settings files say.
+    private(set) var options: [String: SuggestionOptions] = [:]
+    /// The publisher's record of the last check on each machine. Missing: none recorded, or not read.
+    private(set) var runs: [String: SuggestionRun] = [:]
+    /// The managed routine's schedule, as the machine lists it.
+    private(set) var listedSchedule: [String: String] = [:]
+    /// Machines with a one-off check waiting to start.
+    private(set) var queued = Set<String>()
+    /// What to tell the person about the last change on a machine's options screen.
+    private(set) var optionNote: [String: String] = [:]
 
     private func home(_ owner: Bot) -> String { owner.path.isEmpty ? "~/.hermes" : owner.path }
     private func jobs(_ routines: [Routine]) -> [SuggestionRoutine.Job] {
@@ -38,9 +49,11 @@ private final class SuggestionSetup {
         guard let listed = try? await m.routines(for: owner) else { routine[id] = .unknown; return }
         let all = jobs(listed)
         let ours = SuggestionRoutine.managed(all)
-        if ours.contains(where: \.enabled) { routine[id] = .scheduled }
+        if ours.contains(where: \.enabled) { routine[id] = ours.allSatisfy(SuggestionRoutine.isCurrent) ? .scheduled : .outdated }
         else if !ours.isEmpty { routine[id] = .paused }
         else { routine[id] = SuggestionRoutine.nameTaken(all) ? .foreign : .absent }
+        listedSchedule[id] = ours.first.flatMap { job in listed.first { $0.id == job.id }?.schedule }
+        if SuggestionRoutine.queued(all).contains(where: \.enabled) { queued.insert(id) } else { queued.remove(id) }
     }
     func loadRoutines(_ machines: [Machine]) async {
         for m in machines { await loadRoutine(m) }
@@ -74,6 +87,7 @@ private final class SuggestionSetup {
         let paths = SuggestionSetting.paths(home: home(owner))
         let canonical = await read(m, paths.canonical, owner)
         let fallback = await read(m, paths.fallback, owner)
+        options[id] = SuggestionOptions.effective(canonical: canonical, fallback: fallback)
         switch SuggestionSetting.effective(canonical: canonical, fallback: fallback) {
         case true?: status[id] = .on
         case false?: status[id] = .off
@@ -85,7 +99,18 @@ private final class SuggestionSetup {
     /// exists, so the two can't disagree. Returns what to tell the person, if anything.
     private func saveSwitch(_ m: Machine, _ owner: Bot, _ value: Bool) async -> String? {
         let paths = SuggestionSetting.paths(home: home(owner))
-        let text = SuggestionSetting(enabled: value).json
+        // What the machine leaves out is kept in the same files, so it is written back with the switch.
+        let (saved, secondFailed, secondExists) = await saveSettings(m, owner, (options[m.id.uuidString] ?? SuggestionOptions()).json(enabled: value))
+        let problem = SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer(m.id.uuidString), machine: m.label)
+        if problem == nil && !value && secondFailed && secondExists {
+            return SuggestionSetting.staleCopy(machine: m.label, path: paths.fallback)
+        }
+        return problem
+    }
+    /// Writes the settings text to the usual place, and to the second place by the shared rule, then asks
+    /// the machine again.
+    private func saveSettings(_ m: Machine, _ owner: Bot, _ text: String) async -> (saved: Bool, secondFailed: Bool, secondExists: Bool) {
+        let paths = SuggestionSetting.paths(home: home(owner))
         let secondExists = await read(m, paths.fallback, owner) != .missing
         var saved = await write(m, paths.canonical, text, owner)
         var secondFailed = false
@@ -93,11 +118,80 @@ private final class SuggestionSetup {
             if await write(m, paths.fallback, text, owner) { saved = true } else { secondFailed = true }
         }
         await load(m)
-        let problem = SuggestionSetting.saveProblem(wanted: value, saved: saved, machineSays: answer(m.id.uuidString), machine: m.label)
-        if problem == nil && !value && secondFailed && secondExists {
-            return SuggestionSetting.staleCopy(machine: m.label, path: paths.fallback)
+        return (saved, secondFailed, secondExists)
+    }
+    /// Reads the publisher's record of the last check. A machine without one has no entry.
+    func loadRun(_ m: Machine) async {
+        let id = m.id.uuidString
+        guard let owner = m.pulseDefault else { runs[id] = nil; return }
+        if case .text(let text) = await read(m, home(owner) + "/proactive-tasks/" + SuggestionRun.file, owner) { runs[id] = SuggestionRun.decode(text) }
+        else { runs[id] = nil }
+    }
+    /// Saves what a machine leaves out, beside its switch, and counts it only once the machine says the same.
+    /// A machine that isn't on is not written to.
+    func setOptions(_ m: Machine, _ wanted: SuggestionOptions) async {
+        let id = m.id.uuidString
+        guard let owner = m.pulseDefault, saving.insert(id).inserted else { return }
+        defer { saving.remove(id) }
+        await load(m)
+        guard status[id] == .on else { optionNote[id] = "\(m.label) isn't on, so nothing was saved."; return }
+        let result = await saveSettings(m, owner, wanted.json(enabled: true))
+        // Either copy leaving something out keeps it out, so a second copy that couldn't be updated shows here.
+        optionNote[id] = result.saved && options[id] == wanted ? nil : "\(m.label) didn't keep this change. Pull to check, then try again."
+    }
+    /// Where a publisher that takes the current commands is on the machine, or nil. Changes nothing.
+    private func publisherPath(_ m: Machine, _ owner: Bot) async -> String? {
+        var located: [(path: String, file: MachineFile)] = []
+        for path in SuggestionPublisher.candidates(home: home(owner)) { located.append((path, await read(m, path, owner))) }
+        if case .use(let path) = SuggestionPublisher.plan(located, machine: m.label) { return path }
+        return nil
+    }
+    private static func needsUpdate(_ machine: String) -> String {
+        "\(machine) has an earlier publisher or routine. Tap Update this machine on the machines screen first."
+    }
+    /// Changes how often the managed routine runs, by making it again. Asks for Face ID / passcode once.
+    func setFrequency(_ m: Machine, _ frequency: SuggestionFrequency) async {
+        let id = m.id.uuidString
+        guard let owner = m.pulseDefault, status[id] == .on, saving.insert(id).inserted else { return }
+        defer { saving.remove(id) }
+        let base = home(owner)
+        guard SuggestionRoutine.isSafeForCommand(base), SuggestionRoutine.isSafeForCommand(owner.name),
+              let publisher = await publisherPath(m, owner) else { optionNote[id] = Self.needsUpdate(m.label); return }
+        guard let listed = try? await m.routines(for: owner),
+              let job = SuggestionRoutine.managed(jobs(listed)).first, let found = listed.first(where: { $0.id == job.id }) else {
+            optionNote[id] = "The suggestion routine isn't on \(m.label). Schedule it on the machines screen first."
+            return
         }
-        return problem
+        do {
+            try await m.replaceRoutine(found, bot: owner, name: SuggestionRoutine.name, schedule: frequency.schedule,
+                                       prompt: SuggestionRoutine.prompt(publisher: publisher, home: base, profile: owner.name))
+            optionNote[id] = nil
+        } catch {
+            optionNote[id] = SuggestionRoutine.notScheduled(machine: m.label, why: error.localizedDescription)
+        }
+        // Ask the machine what is scheduled now, rather than assume the calls above took.
+        await loadRoutine(m)
+    }
+    /// Starts one check now: a one-off routine with the same instructions, which Hermes runs within a
+    /// minute or two and then removes. It uses the bot's model, like any run, and can't publish while the
+    /// machine is off.
+    func checkNow(_ m: Machine) async {
+        let id = m.id.uuidString
+        guard let owner = m.pulseDefault, status[id] == .on, saving.insert(id).inserted else { return }
+        defer { saving.remove(id) }
+        let base = home(owner)
+        guard SuggestionRoutine.isSafeForCommand(base), SuggestionRoutine.isSafeForCommand(owner.name),
+              let publisher = await publisherPath(m, owner) else { optionNote[id] = Self.needsUpdate(m.label); return }
+        guard let listed = try? await m.routines(for: owner) else { optionNote[id] = "Couldn't read the routines on \(m.label), so nothing was started."; return }
+        if SuggestionRoutine.queued(jobs(listed)).contains(where: \.enabled) { optionNote[id] = "A check is already waiting to start on \(m.label)."; queued.insert(id); return }
+        do {
+            try await m.addRoutine(bot: owner, name: SuggestionRoutine.nowName, schedule: SuggestionRoutine.nowSchedule,
+                                   prompt: SuggestionRoutine.prompt(publisher: publisher, home: base, profile: owner.name))
+            optionNote[id] = "Check queued. It starts within a minute or two, and new suggestions appear in the list when \(owner.displayName) finishes."
+        } catch {
+            optionNote[id] = "Couldn't start a check on \(m.label) (\(error.localizedDescription))."
+        }
+        await loadRoutine(m)
     }
     func loadAll(_ machines: [Machine]) async {
         for m in machines { await load(m) }
@@ -167,6 +261,14 @@ private final class SuggestionSetup {
                 guard let found = listed?.first(where: { $0.id == job }) else { continue }
                 do { try await m.setRoutine(found, enabled: false, bot: owner) }
                 catch { problems.append(SuggestionRoutine.stillScheduled(bot: owner.displayName, why: error.localizedDescription)) }
+            case .replace(let job):
+                guard !publisher.isEmpty, let found = listed?.first(where: { $0.id == job }) else { continue }
+                do {
+                    try await m.replaceRoutine(found, bot: owner, name: SuggestionRoutine.name, schedule: SuggestionFrequency.resend(listed: found.schedule),
+                                               prompt: SuggestionRoutine.prompt(publisher: publisher, home: base, profile: owner.name))
+                } catch {
+                    problems.append(SuggestionRoutine.notScheduled(machine: m.label, why: error.localizedDescription))
+                }
             }
         }
         if !on && listed == nil { problems.append(SuggestionRoutine.unreadable(machine: m.label)) }
@@ -228,6 +330,8 @@ struct TasksView: View {
     private var visible: [TaskEntry] {
         let shown = shownIDs
         return entries.filter { $0.current && shown.contains($0.machine.id.uuidString) && !dismissed.contains($0.id) && $0.task.expires_at > Int64(Date().timeIntervalSince1970) }
+            // What a machine now leaves out is hidden here too, until its publisher drops it from the feed.
+            .filter { !(setup.options[$0.machine.id.uuidString]?.hides(kind: $0.task.kind, source: $0.task.source) ?? false) }
             .sorted { a, b in
                 if a.task.priority != b.task.priority { return a.task.priority > b.task.priority }
                 if a.task.created_at != b.task.created_at { return a.task.created_at > b.task.created_at }
@@ -263,6 +367,14 @@ struct TasksView: View {
                         }
                         Text(entry.task.title).font(.headline)
                         Text(entry.task.reason).font(.subheadline).foregroundStyle(.secondary)
+                        if !entry.task.evidenceLines.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Where it was seen").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                ForEach(Array(entry.task.evidenceLines.enumerated()), id: \.offset) { _, line in
+                                    Text("• " + line).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                         Text("\(entry.sourceBot?.displayName ?? entry.task.source) · \(entry.machine.label)").font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Button("Review in chat") {
@@ -290,7 +402,7 @@ struct TasksView: View {
         .navigationTitle("Suggestions").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { MenuToggle(action: menu) }
-            ToolbarItem(placement: .topBarTrailing) { Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Refresh suggestions").disabled(loading) }
+            ToolbarItem(placement: .topBarTrailing) { Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Reload the list").disabled(loading) }
         }
         .safeAreaInset(edge: .bottom) { HomeDock(query: $query, selected: .tasks, placeholder: "Search suggestions", selectTab: selectTab, capabilities: capabilities) }
         .refreshable { await refresh() }
@@ -317,6 +429,9 @@ struct TasksView: View {
                 Spacer()
                 Button("Machines") { choosingMachines = true }.font(.footnote.weight(.semibold))
             }
+            // The most recent check among the machines shown, from the publisher's own record. Nothing is
+            // said until a machine has one; each machine's own line is under its Options.
+            if let last = lastCheck { Text(last).font(.footnote).foregroundStyle(.secondary) }
         } else if setup.allChecked(signedIn) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Suggestions are off").font(.headline)
@@ -331,6 +446,18 @@ struct TasksView: View {
             Text("Couldn't check suggestions on \(setup.count(.unreachable, in: signedIn)) machine(s), so they stay hidden. Pull to retry.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    private var lastCheck: String? {
+        let shown = configured.filter { shownIDs.contains($0.id.uuidString) }
+        if let waiting = shown.first(where: { setup.queued.contains($0.id.uuidString) }) {
+            return "Check queued on \(waiting.label). It starts within a minute or two, and new suggestions appear here when it finishes."
+        }
+        let latest = shown.compactMap { m in setup.runs[m.id.uuidString].map { (m, $0) } }
+            .max { ($0.1.finishedAt ?? $0.1.startedAt) < ($1.1.finishedAt ?? $1.1.startedAt) }
+        guard let (machine, run) = latest else { return nil }
+        let line = run.summary(now: Int64(Date().timeIntervalSince1970))
+        return shown.count > 1 ? "\(machine.label): \(line)" : line
     }
 
     /// "All machines" by default. Ticking and unticking changes this list only; setup stays as it is.
@@ -467,6 +594,9 @@ struct TasksView: View {
         await setup.loadAll(signedIn)
         for m in configured {
             guard let owner = m.pulseDefault else { continue }
+            await setup.loadRun(m)
+            // A check started from Options: see whether it is still waiting to start.
+            if setup.queued.contains(m.id.uuidString) { await setup.loadRoutine(m) }
             let epoch = m.planEpoch
             let root = (owner.path.isEmpty ? "~/.hermes" : owner.path) + "/proactive-tasks"
             do {
@@ -509,6 +639,17 @@ private struct SuggestionMachinesSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var setup = SuggestionSetup.shared
+    /// The machine whose options are open.
+    @State private var optionsFor: Machine?
+    /// The detail behind the switches, closed until asked for.
+    private static let details: [(title: String, text: String)] = [
+        ("Who writes them", "Each machine's bots, with their own model. This phone only shows them."),
+        ("Tapping a suggestion", "Opens a chat draft with the bot that wrote it. Nothing is sent until you send it."),
+        ("Turning a machine on", "Saves a small publisher script in its default bot's folder and adds one routine to that bot. A different file already there is never overwritten."),
+        ("Turning a machine off", "Stops publishing first, then pauses that routine. A run already in progress finishes and uses the model, but can't publish."),
+        ("What stays untouched", "Routines you made yourself, other machines and your connected apps."),
+        ("One limit", "The routine checks the switch as its first step. That is an instruction to the bot and not a guarantee; the publisher is what refuses."),
+    ]
 
     private var machines: [Machine] { store.machines.filter(\.isSignedIn) }
     private func note(_ m: Machine) -> String? {
@@ -516,23 +657,26 @@ private struct SuggestionMachinesSheet: View {
         if let failed = setup.saveError[id] { return failed }
         switch setup.state(of: m) {
         case nil: return "Checking…"
-        case .noDefaultBot?: return "Needs exactly one default bot. Its profile holds the switch and the feed."
-        case .unreachable?: return "Couldn't check this machine. Its suggestions stay hidden until it answers."
+        case .noDefaultBot?: return "Needs exactly one default bot."
+        case .unreachable?: return "Couldn't reach this machine."
         case .on? where setup.outdated.contains(id):
             return "The publisher on this machine is an older copy that ignores this switch. Replace it with the current scripts/proactive_tasks.py."
         case .on?:
             switch setup.routine[id] {
-            case .scheduled?: return "Its default bot looks for suggestions \(SuggestionRoutine.schedule)."
-            case .absent?, .paused?: return "On, but the suggestion routine isn't scheduled. Routines you made yourself can still publish."
+            case .scheduled?:
+                let listed = setup.listedSchedule[id] ?? ""
+                return "Checks \(SuggestionFrequency.from(listed: listed)?.label.lowercased() ?? "on its own schedule (" + listed + ")")."
+            case .outdated?: return "Needs a one-time update."
+            case .absent?, .paused?: return "On, but its routine isn't scheduled."
             case .foreign?: return SuggestionRoutine.foreign
             case .unknown?: return "Couldn't read this machine's routines."
             case nil: return nil
             }
         case .off?:
             switch setup.routine[id] {
-            case .scheduled?: return "Publishing is off, but the suggestion routine is still scheduled."
-            case .paused?: return "Publishing is off and the suggestion routine is paused."
-            case .unknown?: return "Publishing is off. Couldn't read this machine's routines to check the suggestion routine."
+            case .scheduled?: return "Off, but its routine is still scheduled."
+            case .paused?: return "Off. Its routine is paused."
+            case .unknown?: return "Off. Couldn't check its routine."
             default: return nil
             }
         }
@@ -542,6 +686,7 @@ private struct SuggestionMachinesSheet: View {
         let state = setup.state(of: m), routine = setup.routine[m.id.uuidString]
         if state == .off && routine == .scheduled { return ("Pause suggestion routine", false) }
         if state == .on && (routine == .absent || routine == .paused) { return ("Schedule suggestion routine", true) }
+        if state == .on && routine == .outdated { return ("Update this machine", true) }
         return nil
     }
     private func canChange(_ m: Machine) -> Bool {
@@ -556,14 +701,25 @@ private struct SuggestionMachinesSheet: View {
                 Section {
                     if machines.isEmpty { Text("Connect a machine first.").foregroundStyle(.secondary) }
                     ForEach(machines) { m in
-                        Toggle(isOn: Binding(get: { setup.state(of: m) == .on }, set: { on in Task { await setup.set(m, on: on) } })) {
+                        // One row per machine: its name and state, a small options button while it is on, and the switch.
+                        HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label)
                                 if let note = note(m) { Text(note).font(.caption).foregroundStyle(.secondary) }
                             }
+                            Spacer(minLength: 8)
+                            if setup.state(of: m) == .on {
+                                Button { optionsFor = m } label: {
+                                    Image(systemName: "slider.horizontal.3").font(.body.weight(.medium)).frame(width: 36, height: 36)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Options for \(m.label)")
+                            }
+                            Toggle("Suggestions from \(m.label)", isOn: Binding(get: { setup.state(of: m) == .on }, set: { on in Task { await setup.set(m, on: on) } }))
+                                .labelsHidden()
+                                .tint(Theme.success)
+                                .disabled(!canChange(m))
                         }
-                        .tint(Theme.success)
-                        .disabled(!canChange(m))
                         if let fix = fix(m) {
                             Button(fix.title) { Task { await setup.set(m, on: fix.on) } }.disabled(!canChange(m))
                         }
@@ -571,20 +727,28 @@ private struct SuggestionMachinesSheet: View {
                 } header: {
                     Text("Suggest from")
                 } footer: {
-                    Text("Off by default, and saved on the machine itself. The first time, turning a machine on also saves the publisher script into its default bot's folder; a different file already there is never overwritten. Turning a machine on adds one routine to its default bot, \"\(SuggestionRoutine.name)\", \(SuggestionRoutine.schedule). It asks that bot to look for suggestions with its own model. Turning a machine off closes publishing first, then pauses that routine. It is shown as paused only once the machine lists it that way, and a paused routine starts no runs. A run already in progress finishes and uses the model, but can't publish. The routine's own first step, checking the switch, is an instruction to the bot and not a guarantee. Routines you made yourself are never changed; pause those under the bot's Routines. Other machines aren't affected.")
+                    Text("Each machine stays off until you turn it on. While on, its default bot checks for suggestions every day at 8am.")
                 }
                 Section {
-                    Text("Suggestions are written on each machine by its bots, with the model set up for that bot. This phone doesn't write them.")
-                    Text("A suggestion only opens a chat draft with the bot that published it. Nothing is sent until you send it.")
-                    Text("Apps are connected per machine in Add capabilities. This screen doesn't connect apps or move data between machines.")
-                } header: {
-                    Text("Good to know")
+                    // The detail is here for whoever wants it, closed until asked for.
+                    DisclosureGroup("How this works") {
+                        ForEach(Self.details, id: \.title) { item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).font(.footnote.weight(.semibold))
+                                Text(item.text).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
                 }
             }
             .listRowBackground(Theme.surface)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Suggestion machines")
+            .navigationDestination(isPresented: Binding(get: { optionsFor != nil }, set: { if !$0 { optionsFor = nil } })) {
+                if let m = optionsFor { SuggestionOptionsView(machine: m) }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) } }
@@ -593,6 +757,75 @@ private struct SuggestionMachinesSheet: View {
         }
         .tint(Theme.textPrimary)
         .presentationBackground(Theme.background)
+    }
+}
+
+/// One machine's options: when it last checked, how often it checks, a check now, and what it leaves out.
+/// Everything here is saved on the machine or is a change to its one managed routine.
+private struct SuggestionOptionsView: View {
+    let machine: Machine
+    @State private var setup = SuggestionSetup.shared
+
+    private var id: String { machine.id.uuidString }
+    private var options: SuggestionOptions { setup.options[id] ?? SuggestionOptions() }
+    private var busy: Bool { setup.saving.contains(id) }
+    private var frequency: SuggestionFrequency? { SuggestionFrequency.from(listed: setup.listedSchedule[id] ?? "") }
+    private func kind(_ kind: String) -> Binding<Bool> {
+        Binding(get: { !options.excludedKinds.contains(kind) }, set: { include in
+            var next = options
+            if include { next.excludedKinds.remove(kind) } else { next.excludedKinds.insert(kind) }
+            Task { await setup.setOptions(machine, next) }
+        })
+    }
+    private func bot(_ name: String) -> Binding<Bool> {
+        Binding(get: { !options.excludedSources.contains(name) }, set: { include in
+            var next = options
+            if include { next.excludedSources.remove(name) } else { next.excludedSources.insert(name) }
+            Task { await setup.setOptions(machine, next) }
+        })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Text(setup.runs[id]?.summary(now: Int64(Date().timeIntervalSince1970)) ?? SuggestionRun.never)
+                if setup.listedSchedule[id] != nil {
+                    Picker("How often", selection: Binding(get: { frequency }, set: { picked in
+                        if let picked, picked != frequency { Task { await setup.setFrequency(machine, picked) } }
+                    })) {
+                        if frequency == nil { Text(setup.listedSchedule[id] ?? "").tag(SuggestionFrequency?.none) }
+                        ForEach(SuggestionFrequency.allCases) { Text($0.label).tag(SuggestionFrequency?.some($0)) }
+                    }
+                }
+                Button(setup.queued.contains(id) ? "Check waiting to start" : "Check now") { Task { await setup.checkNow(machine) } }
+                    .disabled(setup.queued.contains(id))
+                if let note = setup.optionNote[id] { Text(note).font(.caption).foregroundStyle(.secondary) }
+            } header: {
+                Text("Checks")
+            } footer: {
+                Text("A check uses the default bot's model. Changing these asks for Face ID or your passcode. Check now starts within a minute or two.")
+            }
+            Section {
+                ForEach(SuggestionOptions.kinds, id: \.self) { Toggle(SuggestionOptions.kindLabel($0), isOn: kind($0)).tint(Theme.success) }
+            } header: {
+                Text("Kinds to include")
+            }
+            Section {
+                ForEach(machine.bots, id: \.name) { Toggle($0.displayName, isOn: bot($0.name)).tint(Theme.success) }
+            } header: {
+                Text("Bots to include")
+            } footer: {
+                Text("Saved on the machine. Anything turned off is refused by the publisher and hidden here. The bot is also told to skip it, but that is an instruction, not a guarantee.")
+            }
+        }
+        .disabled(busy)
+        .listRowBackground(Theme.surface)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle(machine.label)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await setup.load(machine); await setup.loadRoutine(machine); await setup.loadRun(machine) }
+        .refreshable { await setup.load(machine); await setup.loadRoutine(machine); await setup.loadRun(machine) }
     }
 }
 

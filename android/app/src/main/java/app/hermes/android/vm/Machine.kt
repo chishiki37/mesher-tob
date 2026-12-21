@@ -554,6 +554,17 @@ class Machine(saved: SavedMachine) {
         gateway.request("cron.manage", mapOf("action" to "add", "name" to name, "schedule" to schedule, "prompt" to prompt, "profile" to bot.name))
     }
 
+    /**
+     * Makes a routine again with a new schedule or prompt. The gateway has no call that edits a routine, so
+     * this removes it and adds its replacement, behind one confirmation. If the add fails the routine is
+     * gone, and the caller says so.
+     */
+    suspend fun replaceRoutine(r: Routine, bot: Bot, name: String, schedule: String, prompt: String) {
+        confirmRoutine("Update routine " + routineLabel(r), prompt.take(120))
+        gateway.request("cron.manage", mapOf("action" to "remove", "name" to r.id, "profile" to bot.name))
+        gateway.request("cron.manage", mapOf("action" to "add", "name" to name, "schedule" to schedule, "prompt" to prompt, "profile" to bot.name))
+    }
+
     // Bot configuration
 
     suspend fun describe(bot: Bot): JsonElement = gateway.request("profiles.describe", mapOf("name" to bot.name, "profile" to bot.name))

@@ -25,7 +25,18 @@ Two things follow:
 
 ## The managed routine
 
-Turning a machine on also adds one routine to that machine's default bot, named `Suggestions (managed by Mesher Tob)`, on the New routine default schedule (`every day at 8am`). It asks the bot to run `--status`, stop if the machine is off, and otherwise look for up to five items and publish them. The bot's own model does that work.
+Turning a machine on also adds one routine to that machine's default bot, named `Suggestions (managed by Mesher Tob)`, every day at 8am (sent as the cron line `0 8 * * *`: Hermes's schedule parser takes cron lines and intervals such as `every 4h`, and refuses `every day at 8am`). It asks the bot to run `--status`, stop if the machine is off, look for up to five items, publish each with where it saw it, and finish with `--finish`. The bot's own model does that work.
+
+## Options for a machine
+
+Each machine that is on has **Options** on the machines screen:
+
+- **Last check.** The publisher keeps `proactive-tasks/last-run.json`: when a check started (`--status`), when it finished (`--finish`), and how many suggestions it took or refused. The counts are the publisher's own, not what a bot reports. The list shows it too ("Last checked 2 h ago: nothing new"), so a check that found nothing can be told from one that never ran. A check that started and never recorded a finish says so. Nothing is recorded while a machine is off.
+- **How often.** Every day at 8am, weekdays at 8am, twice a day, every 4 hours or every hour. The gateway has no call that edits a routine, so the apps remove the managed routine and add it again with the new schedule, behind one fingerprint, face or passcode confirmation. If the add fails the routine is gone; the screen says it isn't scheduled and offers to schedule it. A schedule you set yourself in Hermes is shown as it is listed.
+- **Check now.** Adds a one-off routine named `Suggestions now (managed by Mesher Tob)` (schedule `1m`) with the same instructions. Hermes runs it within a minute or two and removes it afterwards. It uses the default bot's model like any run, needs the same confirmation, and can't publish while the machine is off. Only one can wait at a time; turning the machine off pauses one that hasn't started.
+- **Kinds and bots to include.** Turning one off saves it beside the switch, in the same two settings files: `{"version":1,"enabled":true,"exclude_kinds":["email"],"exclude_sources":["night owl"]}`. The publisher refuses those kinds and those bots (exit status 4), drops rows it already published for them the next time it publishes, and `--status` prints them so the bot is told to skip them. That last part is an instruction to the bot and not a guarantee about what it reads. Whatever either copy of the settings leaves out is left out. The apps also hide matching suggestions straight away.
+
+A machine set up before this has the earlier publisher and an earlier routine (no evidence, no record of a check). The machines screen says so and offers **Update this machine**, which replaces the publisher where it is and makes the routine again, as often as it ran before. Until then Options that need the new publisher say to update first.
 
 What stops what:
 
@@ -42,7 +53,7 @@ The commands in the routine's prompt pass the profile folder and profile name as
   - any other file is left alone. The app's copy goes in the other place if that is free; if both places hold files it doesn't recognise, the machine is not turned on and the screen says which files are in the way;
   - if a place can't be read, nothing is written.
 - Turning a machine off closes publishing first, then pauses the managed routine. A run already in progress finishes and uses the model, but can't publish.
-- Adding, resuming or pausing the routine asks for Face ID, fingerprint or passcode, like any routine change. If that is cancelled or fails, the setup screen says the routine is still scheduled (or not scheduled) and offers to finish the step.
+- Adding, replacing, resuming or pausing the routine asks for Face ID, fingerprint or passcode, like any routine change. If that is cancelled or fails, the setup screen says the routine is still scheduled (or not scheduled) and offers to finish the step.
 - The routine is recognised by its name and by the marker that opens its prompt. A routine with that name but without the marker is treated as yours: the apps leave it alone and won't turn the machine on until it is renamed.
 
 Limits worth knowing:
@@ -101,6 +112,8 @@ This does not enable or schedule routines automatically. Each user controls what
   }]
 }
 ```
+
+A suggestion may carry `"evidence"`: up to five short lines (300 characters each) saying where the bot saw it, given with `--evidence` once per line. The apps show them on the card under "Where it was seen" and put them in the chat draft. Feeds without it read as before.
 
 The publisher performs locked atomic updates, keeps at most 50 ranked unexpired tasks, and de-duplicates by ID. IDs accept only letters, digits, underscore and hyphen (1–80 characters); reuse an ID to update a suggestion, use a new ID for a new occurrence. Allowed kinds: email, meeting, reminder, document, goal, custom. Dates are Unix seconds. The files are private to the host account; never publish credentials or secrets.
 
