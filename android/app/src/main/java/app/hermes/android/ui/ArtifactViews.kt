@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -99,6 +100,9 @@ private val ArtifactKind.kindLabel: String get() = if (this == ArtifactKind.HTML
 fun ArtifactCard(ref: ArtifactRef) {
     val source = LocalMediaSource.current
     val book = LocalArtifactBook.current
+    val scope = rememberCoroutineScope()
+    var downloading by remember { mutableStateOf(false) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Theme.surface)
         .border(1.dp, Theme.stroke, RoundedCornerShape(14.dp))
         .clickable(enabled = source != null) {
@@ -114,10 +118,27 @@ fun ArtifactCard(ref: ArtifactRef) {
             Column(Modifier.weight(1f)) {
                 Text(ref.name, color = Theme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text((if (ref.edited) "Edited · " else ref.kind.kindLabel + " · ") + ref.path, color = Theme.textTertiary,
+                Text(downloadError ?: ((if (ref.edited) "Edited · " else ref.kind.kindLabel + " · ") + ref.path), color = if (downloadError == null) Theme.textTertiary else Theme.danger,
                     fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
+            // Fetches the file from the machine and offers the share sheet (save, send), like any other file card.
+            if (downloading) Spinner(18.dp) else IconButton({
+                val s = source ?: return@IconButton
+                scope.launch {
+                    downloading = true; downloadError = null
+                    try {
+                        val path = s.resolve(ref.path)
+                        openFile(path, s.data(path), share = true)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        downloadError = "Couldn't download: " + (e.message ?: "try again")
+                    } finally { downloading = false }
+                }
+            }, enabled = source != null, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Download, "Download " + ref.name, tint = Theme.textSecondary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(6.dp))
             Text("Open", color = Theme.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clip(CircleShape).background(Theme.surfaceRaised).padding(horizontal = 12.dp, vertical = 6.dp))
         }
@@ -375,6 +396,17 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                IconButton({
+                    scope.launch {
+                        try { openFile(art.path, source.data(art.path), share = true) }
+                        catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            toast = ("Couldn't download: " + (e.message ?: "try again")) to true
+                        }
+                    }
+                }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Download, "Download " + MediaRefs.name(art.path), tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
+                }
                 if (art.path !in book.controlledPlans && !PlanParser.isPlan(expected)) Segmented(if (art.kind == ArtifactKind.HTML) listOf("App", "Source") else listOf("Preview", "Edit"),
                     if (editing) 1 else 0) { setEditing(it == 1) }
                 if (dirty) {

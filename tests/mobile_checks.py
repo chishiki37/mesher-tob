@@ -506,6 +506,16 @@ class MobileChecks(unittest.TestCase):
         kt = (android / "ui/MediaViews.kt").read_text()
         self.assertIn("openFile(path, source.data(path), share = true)", kt.split("Icons.Default.Download", 1)[1][:500])
 
+    def test_markdown_and_html_cards_can_download_too(self):
+        # A Markdown or HTML file opens in the app's own viewer. Its card and the viewer's bar both offer
+        # the same download as any other file.
+        ios_art = (ios / "Views/ArtifactViews.swift").read_text()
+        self.assertEqual(ios_art.count('Image(systemName: "arrow.down.circle")'), 2)
+        self.assertEqual(ios_art.count("ShareSheet(items: [url])"), 2)
+        kt_art = (android / "ui/ArtifactViews.kt").read_text()
+        self.assertEqual(kt_art.count("Icons.Default.Download"), 2)
+        self.assertEqual(kt_art.count("share = true)"), 2)
+
     def test_model_picks_use_session_mutate_on_canonical_gateways(self):
         for path in (ios / "ViewModels/BotChat.swift", android / "vm/BotChat.kt"):
             code = path.read_text()

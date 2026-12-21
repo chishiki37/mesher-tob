@@ -195,7 +195,7 @@ private fun FileCard(path: String, source: MediaSource) {
 }
 
 /** Saves the bytes to the app's cache and hands them to another app (viewer) or the share sheet. */
-private suspend fun openFile(path: String, bytes: ByteArray, share: Boolean) {
+internal suspend fun openFile(path: String, bytes: ByteArray, share: Boolean) {
     val ctx = AppContext.app
     val file = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "hermes-files").apply { mkdirs() }

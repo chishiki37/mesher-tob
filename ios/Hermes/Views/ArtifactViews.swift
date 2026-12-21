@@ -26,6 +26,27 @@ struct ArtifactCard: View {
     @Environment(\.mediaSource) private var source
     @Environment(\.artifactBook) private var book
     @State private var standalone = false
+    @State private var downloading = false
+    @State private var downloadError: String?
+    @State private var shareURL: URL?
+
+    /// Fetches the file from the machine and offers Save to Files / share, like any other file card.
+    private func download() async {
+        guard let source, !downloading else { return }
+        downloading = true; downloadError = nil
+        defer { downloading = false }
+        do {
+            let path = source.resolve(ref.path)
+            let data = try await source.data(path)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-files", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(MediaRefs.name(path))
+            try data.write(to: url, options: .atomic)
+            shareURL = url
+        } catch {
+            downloadError = "Couldn't download: " + error.localizedDescription
+        }
+    }
 
     var body: some View {
         Button {
@@ -38,11 +59,13 @@ struct ArtifactCard: View {
                     Image(systemName: ref.kind.icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ref.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                        Text((ref.edited ? "Edited · " : ref.kind.label + " · ") + ref.path)
-                            .font(.caption).foregroundStyle(Theme.textTertiary)
+                        Text(downloadError ?? ((ref.edited ? "Edited · " : ref.kind.label + " · ") + ref.path))
+                            .font(.caption).foregroundStyle(downloadError == nil ? Theme.textTertiary : Theme.danger)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 8)
+                    // Room for the download button, which sits over the card so it takes its own taps.
+                    Color.clear.frame(width: 32, height: 32)
                     Text("Open")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -65,6 +88,27 @@ struct ArtifactCard: View {
         .buttonStyle(.plain)
         .disabled(source == nil)
         .accessibilityLabel("\(ref.kind.label) \(ref.name). Open")
+        .overlay(alignment: .top) {
+            // Laid out like the card's first row, with a hidden copy of the Open pill, so the button lands
+            // in the room left for it whatever the text size.
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                Button { Task { await download() } } label: {
+                    if downloading { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.textSecondary) }
+                }
+                .buttonStyle(.plain)
+                .frame(width: 32, height: 32)
+                .disabled(source == nil || downloading)
+                .accessibilityLabel("Download \(ref.name)")
+                Text("Open")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .hidden()
+                    .allowsHitTesting(false)
+            }
+            .padding(12)
+        }
+        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
         .fullScreenCover(isPresented: $standalone) {
             if let source { ArtifactStandaloneView(path: ref.path, source: source).inAppBrowser() }
         }
@@ -188,8 +232,28 @@ struct ArtifactPane: View {
     @State private var discardThenClose = false
     @State private var confirmOverwrite = false
     @State private var planBusy = false
+    @State private var downloading = false
+    @State private var shareURL: URL?
 
     private var art: Artifact? { book.selected }
+
+    /// Fetches the file as it is on the machine and offers Save to Files / share.
+    private func download(_ art: Artifact) async {
+        guard !downloading else { return }
+        downloading = true
+        defer { downloading = false }
+        do {
+            let data = try await source.data(art.path)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-files", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(MediaRefs.name(art.path))
+            try data.write(to: url, options: .atomic)
+            shareURL = url
+        } catch {
+            toastIsError = true
+            toast = "Couldn't download: " + error.localizedDescription
+        }
+    }
 
     var body: some View {
         Group {
@@ -220,6 +284,7 @@ struct ArtifactPane: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
         .modifier(FullScreenChrome(enabled: fullScreen, title: art?.name ?? "", artifacts: book.artifacts,
                                    dirty: art.map { book.isDirty($0.path) } ?? false,
                                    onDone: {
@@ -319,6 +384,13 @@ struct ArtifactPane: View {
                 .foregroundStyle(Theme.textPrimary)
             }
             Spacer(minLength: 4)
+            Button { Task { await download(art) } } label: {
+                if downloading { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
+                else { Image(systemName: "arrow.down.circle").frame(width: 28, height: 28) }
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .disabled(downloading)
+            .accessibilityLabel("Download \(art.name)")
             Picker("Mode", selection: Binding(get: { book.editing.contains(art.path) }, set: { setEditing(art, $0) })) {
                 Text(art.kind == .html ? "App" : "Preview").tag(false)
                 Text(art.kind == .html ? "Source" : "Edit").tag(true)
