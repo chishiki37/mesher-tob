@@ -323,11 +323,16 @@ data class ChatMessage(
             return out
         }
 
-        /** Lifts the leading `@file:` references / "[User attached …]" markers into attachment chips. */
+        /**
+         * Lifts the leading `@file:` references / "[User attached …]" markers into attachment chips. Hermes
+         * also stores a sent image as "[Image attached at: <path on the machine>]" and "[screenshot]" lines
+         * after the text; those become an "Image" chip instead of showing the machine's path in the bubble.
+         */
         fun splitFileRefs(t: String): Pair<String, List<String>> {
             val files = ArrayList<String>()
             val rest = ArrayList<String>()
             var leading = true
+            var images = 0
             for (line in t.split("\n")) {
                 val l = line.trim()
                 if (leading && l.startsWith("@file:")) {
@@ -340,6 +345,12 @@ data class ChatMessage(
                     files.add(l.drop(15).dropLast(1).substringAfterLast(": "))
                     continue
                 }
+                if ((l.startsWith("[Image attached at: ") || l.startsWith("[Image attached: ")) && l.endsWith("]")) {
+                    images++
+                    files.add(if (images == 1) "Image" else "Image $images")
+                    continue
+                }
+                if (l == "[screenshot]") continue
                 if (leading && l.isEmpty() && files.isNotEmpty()) continue
                 leading = false
                 rest.add(line)

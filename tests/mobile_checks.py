@@ -538,6 +538,14 @@ class MobileChecks(unittest.TestCase):
         self.assertIn('Picker("Model", selection: $modelChoice)', (ios / "Views/BotsHomeView.swift").read_text())
         self.assertIn('FormRow("Model", modelChoice?.second', (android / "ui/BotsHome.kt").read_text())
 
+    def test_sent_images_show_as_a_chip_not_a_machine_path(self):
+        # Hermes stores a sent image as "[Image attached at: <path>]" and "[screenshot]" lines in the user's
+        # message. Both apps lift those into an attachment chip when a chat is loaded again.
+        for path in (ios / "Models/Models.swift", android / "model/Models.kt"):
+            body = path.read_text().split("splitFileRefs(")[-1][:2500]
+            for marker in ('"[Image attached at: "', '"[Image attached: "', '"[screenshot]"', '"Image"'):
+                self.assertIn(marker, body)
+
     def test_starter_ideas_in_tasks(self):
         for path in (ios / "Views/TasksView.swift", android / "ui/TasksScreen.kt"):
             code = path.read_text()

@@ -354,11 +354,14 @@ struct ChatMessage: Identifiable, Hashable {
     }
 
     /// Lifts the `@file:` references (and "[User attached …]" markers) a prompt starts with
-    /// into attachment chips, so the bubble shows what you typed.
+    /// into attachment chips, so the bubble shows what you typed. Hermes also stores a sent image as
+    /// "[Image attached at: <path on the machine>]" and "[screenshot]" lines after the text; those become
+    /// an "Image" chip instead of showing the machine's path in the bubble.
     static func splitFileRefs(_ t: String) -> (text: String, files: [String]) {
         var files: [String] = []
         var rest: [String] = []
         var leading = true
+        var images = 0
         for line in t.components(separatedBy: "\n") {
             let l = line.trimmingCharacters(in: .whitespaces)
             if leading, l.hasPrefix("@file:") {
@@ -373,6 +376,12 @@ struct ChatMessage: Identifiable, Hashable {
                 files.append(parts.last ?? inner)
                 continue
             }
+            if l.hasPrefix("[Image attached at: ") || l.hasPrefix("[Image attached: "), l.hasSuffix("]") {
+                images += 1
+                files.append(images == 1 ? "Image" : "Image \(images)")
+                continue
+            }
+            if l == "[screenshot]" { continue }
             if leading && l.isEmpty && !files.isEmpty { continue }
             leading = false
             rest.append(line)
